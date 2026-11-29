@@ -1,0 +1,319 @@
+package engine_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/kasempiternal/agrep/internal/budget"
+	"github.com/kasempiternal/agrep/internal/engine"
+	"github.com/kasempiternal/agrep/internal/lang"
+)
+
+func setupFixtureRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+
+	write := func(rel, content string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("src/auth.go", `package auth
+
+type TokenManager struct {
+	Secret string
+}
+
+func (m *TokenManager) RefreshSession(userID string) (string, error) {
+	if userID == "" {
+		return "", nil
+	}
+	token := m.Secret + ":" + userID
+	return token, nil
+}
+`)
+
+	write("src/service.py", `class BillingEngine:
+    def compute_invoice(self, amount, tax_rate):
+        subtotal = amount * 1.0
+        total = subtotal * (1 + tax_rate)
+        return round(total, 2)
+
+    def revoke_session(self, uid):
+        return f"revoked:{uid}"
+`)
+
+	write("src/view.swift", `struct CapacityViewModel {
+    func refreshTelemetry(cluster: String) -> Int {
+        let activeNodes = 12
+        return activeNodes
+    }
+}
+`)
+
+	write("docs/ARCHITECTURE.md", `# System Architecture
+
+## Authentication Flow
+Session tokens rotate every 15 minutes using RefreshSession.
+
+## Billing Notes
+Invoices are computed via compute_invoice.
+`)
+
+	write("tests/auth_test.go", `package auth
+
+func TestRefreshSession() {
+	_ = "RefreshSession"
+}
+`)
+
+	// Noise files that must be skipped by default
+	write("node_modules/pkg/index.js", `function RefreshSession() { return "noise"; }`)
+	write("package-lock.json", `{"name": "RefreshSession", "lockfileVersion": 3}`)
+	write("dist/bundle.min.js", strings.Repeat("var a=1;", 500)+"RefreshSession();"+strings.Repeat("var b=2;", 500))
+
+	// Valid source file with a very long line (testing centered match windowing)
+	write("src/longline.ts", `export function parsePayload() {
+  const blob = "`+strings.Repeat("x", 1500)+`NEEDLE_AT_2000`+strings.Repeat("y", 1500)+`";
+  return blob;
+}
+`)
+
+	return dir
+}
+
+func TestBSDRegexNormalizationAndRanking(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	// BRE alternation \| and \b word boundary — silently fails on macOS BSD grep!
+	res, err := engine.Search(engine.Options{
+		Patterns: []string{`\bRefreshSession\b\|compute_invoice`},
+		Paths:    []string{dir},
+		Mode:     engine.ModeCompact,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FilesMatched < 3 {
+		t.Fatalf("expected >=3 matched files, got %d", res.FilesMatched)
+	}
+	// Implementation files with definitions must rank above tests and docs
+	if res.Files[0].RelPath != "src/auth.go" && res.Files[0].RelPath != "src/service.py" {
+		t.Fatalf("expected definition source file ranked first, got %s (score=%d)", res.Files[0].RelPath, res.Files[0].Score)
+	}
+	// Noise files must NOT appear
+	for _, f := range res.Files {
+		if strings.Contains(f.RelPath, "node_modules") || strings.Contains(f.RelPath, "package-lock") || strings.Contains(f.RelPath, ".min.js") {
+			t.Fatalf("noise file leaked into default search: %s", f.RelPath)
+		}
+	}
+}
+
+func TestZeroHitIdentifierStyleFallback(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	// Agent searches snake_case when codebase uses camelCase RefreshSession
+	res, err := engine.Search(engine.Options{
+		Patterns: []string{"refresh_session"},
+		Paths:    []string{dir},
+		Mode:     engine.ModeCompact,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FilesMatched != 0 {
+		t.Fatalf("expected 0 exact matches, got %d", res.FilesMatched)
+	}
+	if res.Fallback == nil || res.Fallback.Stage != "identifier_case_style" || len(res.Fallback.Files) == 0 {
+		t.Fatalf("expected identifier_case_style fallback to recover RefreshSession, got %+v", res.Fallback)
+	}
+	out := budget.FormatResult(res, engine.Options{Mode: engine.ModeCompact, BudgetTokens: 1200})
+	if !strings.Contains(out, "RefreshSession") {
+		t.Fatalf("fallback output missing RefreshSession:\n%s", out)
+	}
+}
+
+func TestCenteredLongLineWindow(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	res, err := engine.Search(engine.Options{
+		Patterns: []string{"NEEDLE_AT_2000"},
+		Paths:    []string{dir},
+		Mode:     engine.ModeCompact,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := budget.FormatResult(res, engine.Options{Mode: engine.ModeCompact, BudgetTokens: 1200, MaxLineLen: 140})
+	if !strings.Contains(out, "NEEDLE_AT_2000") {
+		t.Fatalf("centered match window lost the needle:\n%s", out)
+	}
+	if !strings.Contains(out, "[len=") {
+		t.Fatalf("expected original length annotation:\n%s", out)
+	}
+	if len(out) > 600 {
+		t.Fatalf("output bloated on 3000-char line: %d bytes", len(out))
+	}
+}
+
+func TestScopeModeEnclosingBlocks(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	res, err := engine.Search(engine.Options{
+		Patterns: []string{"tax_rate"},
+		Paths:    []string{dir},
+		Mode:     engine.ModeScope,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := budget.FormatResult(res, engine.Options{Mode: engine.ModeScope, BudgetTokens: 1500})
+	if !strings.Contains(out, "[func compute_invoice]") || !strings.Contains(out, "return round(total, 2)") {
+		t.Fatalf("scope mode failed to extract full Python function:\n%s", out)
+	}
+}
+
+func TestOutlineAllLanguages(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	for _, tc := range []struct {
+		file string
+		want string
+	}{
+		{"src/auth.go", "RefreshSession"},
+		{"src/service.py", "compute_invoice"},
+		{"src/view.swift", "refreshTelemetry"},
+		{"docs/ARCHITECTURE.md", "Authentication Flow"},
+	} {
+		data, err := os.ReadFile(filepath.Join(dir, tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(data), "\n")
+		syms := lang.ExtractSymbols(tc.file, lines)
+		found := false
+		for _, s := range syms {
+			if s.Name == tc.want && s.EndLine >= s.StartLine {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("outline for %s missed symbol %q (got %+v)", tc.file, tc.want, syms)
+		}
+	}
+}
+
+func TestBudgetOverflowHasZeroBlindSpots(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 20; i++ {
+		name := filepath.Join(dir, "src", "mod_"+string(rune('a'+i))+".go")
+		_ = os.MkdirAll(filepath.Dir(name), 0755)
+		content := "package p\nfunc TargetHandler() {\n\t// TargetHandler call line 1\n\t// TargetHandler call line 2\n}\n"
+		_ = os.WriteFile(name, []byte(content), 0644)
+	}
+	res, err := engine.Search(engine.Options{
+		Patterns: []string{"TargetHandler"},
+		Paths:    []string{dir},
+		Mode:     engine.ModeCompact,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := budget.FormatResult(res, engine.Options{Mode: engine.ModeCompact, BudgetTokens: 280})
+	if !strings.Contains(out, "overflow:") {
+		t.Fatalf("expected explicit overflow tail summary under tight budget:\n%s", out)
+	}
+	if budget.EstimateTokens(out) > 420 {
+		t.Fatalf("budget exceeded badly: %d tokens", budget.EstimateTokens(out))
+	}
+}
+
+func TestUTF8BoundarySafety(t *testing.T) {
+	// Multi-byte Spanish & em-dash line truncated at every byte length must stay 100% valid UTF-8
+	line := strings.Repeat("áéíóúñ—", 60) + "NEEDLE" + strings.Repeat("cámara—señal✅", 40)
+	col := strings.Index(line, "NEEDLE")
+	for maxLen := 40; maxLen < 220; maxLen += 7 {
+		got := budget.SnippetWindow(line, col, col+6, maxLen)
+		if !utf8.ValidString(got) {
+			t.Fatalf("invalid UTF-8 emitted for maxLen=%d: %q", maxLen, got)
+		}
+		if !strings.Contains(got, "NEEDLE") {
+			t.Fatalf("needle lost for maxLen=%d: %q", maxLen, got)
+		}
+	}
+}
+
+func TestScopeModePreservesLongLineMatch(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	res, err := engine.Search(engine.Options{
+		Patterns: []string{"NEEDLE_AT_2000"},
+		Paths:    []string{dir},
+		Mode:     engine.ModeScope,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := budget.FormatResult(res, engine.Options{Mode: engine.ModeScope, BudgetTokens: 1500, MaxLineLen: 140})
+	if !strings.Contains(out, "NEEDLE_AT_2000") {
+		t.Fatalf("scope mode dropped long-line match at col 1500:\n%s", out)
+	}
+}
+
+func TestWordRegexpContextLinesAndNestedGitignore(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	// Nested .gitignore inside subpkg/ ignoring generated/
+	_ = os.MkdirAll(filepath.Join(dir, "subpkg", "generated"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, "subpkg", ".gitignore"), []byte("generated/\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "subpkg", "generated", "skip.go"), []byte("package g\nfunc subtotal() {}\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "subpkg", "keep.go"), []byte("package g\nfunc subtotalHelper() {}\n"), 0644)
+
+	// Whole-word "subtotal" should match service.py ("subtotal = ...") and NOT keep.go ("subtotalHelper") or skip.go (nested gitignore)
+	res, err := engine.Search(engine.Options{
+		Patterns:    []string{"subtotal"},
+		Paths:       []string{dir},
+		Mode:        engine.ModeCompact,
+		WordRegexp:  true,
+		BeforeLines: 1,
+		AfterLines:  1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FilesMatched != 1 || res.Files[0].RelPath != "src/service.py" {
+		t.Fatalf("expected only src/service.py for whole-word 'subtotal' with nested .gitignore, got %+v", res.Files)
+	}
+	out := budget.FormatResult(res, engine.Options{
+		Mode:         engine.ModeCompact,
+		BudgetTokens: 1200,
+		BeforeLines:  1,
+		AfterLines:   1,
+	})
+	if !strings.Contains(out, "def compute_invoice") || !strings.Contains(out, "total = subtotal * (1 + tax_rate)") {
+		t.Fatalf("expected -B1 -A1 context lines around match:\n%s", out)
+	}
+}
+
+func TestMultiRootDisambiguatesRelPath(t *testing.T) {
+	base := t.TempDir()
+	d1 := filepath.Join(base, "pkgA")
+	d2 := filepath.Join(base, "pkgB")
+	_ = os.MkdirAll(d1, 0755)
+	_ = os.MkdirAll(d2, 0755)
+	_ = os.WriteFile(filepath.Join(d1, "handler.go"), []byte("package a\nfunc SharedNeedle() {}\n"), 0644)
+	_ = os.WriteFile(filepath.Join(d2, "handler.go"), []byte("package b\nfunc SharedNeedle() {}\n"), 0644)
+
+	res, err := engine.Search(engine.Options{
+		Patterns: []string{"SharedNeedle"},
+		Paths:    []string{d1, d2},
+		Mode:     engine.ModeCompact,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FilesMatched != 2 || res.Files[0].RelPath == res.Files[1].RelPath {
+		t.Fatalf("expected distinct RelPaths across multiple roots, got %+v", res.Files)
+	}
+}

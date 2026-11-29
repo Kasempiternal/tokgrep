@@ -1,0 +1,5 @@
+/agrep
+*.test
+*.prof
+*.out
+.DS_Store

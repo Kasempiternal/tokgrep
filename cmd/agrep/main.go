@@ -1,0 +1,555 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/kasempiternal/agrep/internal/budget"
+	"github.com/kasempiternal/agrep/internal/engine"
+	"github.com/kasempiternal/agrep/internal/lang"
+	"github.com/kasempiternal/agrep/internal/macos"
+	"github.com/kasempiternal/agrep/internal/mcp"
+	"github.com/kasempiternal/agrep/internal/telemetry"
+)
+
+const version = "1.1.0"
+
+func usage() {
+	fmt.Print(`agrep ` + version + ` - Token-mindful, scope-aware macOS agent search engine
+
+USAGE:
+  agrep <pattern> [path...]                 Compact symbol-tagged search (default 1200 tok budget)
+  agrep -s <pattern> [path...]              Scope mode: return enclosing func/class/section blocks
+  agrep -q <p1> -q <p2> ... [path...]       Single-pass multi-query batch search
+  agrep sym <name> [path...]                Find symbol definitions first
+  agrep outline <file...>                   Structural skeleton with Lstart-Lend ranges
+  agrep map [path]                          Token-budgeted repo architecture map
+  agrep mac [query] [--recent 15m] [--in ~] Instant macOS Spotlight search
+  agrep mcp                                 Start stdio MCP server
+  agrep stats                               Show cumulative token savings telemetry
+
+FLAGS (search / scope / sym):
+  -s, --scope              Return enclosing function/struct/class/heading blocks
+  -l, --files              Ranked files + hit counts + enclosing symbols only
+  -c, --count              Per-file hit counts only
+  -m, --mode <mode>        compact | scope | files | count | json
+  -q, -e, --query <pat>    Add pattern (repeatable; compatible with grep/rg -e)
+  -b, --budget <tokens>    Output token budget (default: 1200, scope: 2000)
+  -t, --type <lang>        Language filter (py, ts, js, go, swift, rust, cpp, md, ...)
+  --ext <ext>              Extension filter (repeatable or comma-separated: --ext py,ts)
+  -g, --glob, --include    Include glob (repeatable, e.g. -g '*.swift')
+  -x, --exclude <glob>     Exclude glob (repeatable; also --exclude-dir <dir>)
+  -w, --word-regexp        Match whole words only
+  -F, --fixed              Literal fixed-string search
+  -i, --ignore-case        Force case-insensitive (default: smart-case)
+  -S, --case-sensitive     Force case-sensitive
+  -C, -A, -B <n>           Context lines around matches (prefer -s for full functions)
+  --max-line <chars>       Max chars per line before centered match window (default: 180)
+  --max-per-file <n>       Max hits shown per file before overflow note
+  --max-scope-lines <n>    Max lines per enclosing block before smart elision (default: 55)
+  --tests                  Do not demote test files in ranking
+  --all, -u                Include noise files (lockfiles, minified, dist, .gitignored)
+  --hidden                 Include hidden dotfiles/dotdirs
+  --no-fallback            Disable zero-hit automatic recovery
+`)
+}
+
+func fail(msg string) {
+	fmt.Fprintln(os.Stderr, "agrep error:", msg)
+	os.Exit(2)
+}
+
+func parsePositiveInt(flag, val string) int {
+	n, err := strconv.Atoi(val)
+	if err != nil || n <= 0 {
+		fail(fmt.Sprintf("%s expects a positive integer, got %q", flag, val))
+	}
+	return n
+}
+
+func parseNonNegativeInt(flag, val string) int {
+	n, err := strconv.Atoi(val)
+	if err != nil || n < 0 {
+		fail(fmt.Sprintf("%s expects a non-negative integer, got %q", flag, val))
+	}
+	return n
+}
+
+func parseBoolFlag(flag, inlineVal string, hasInline bool) bool {
+	if !hasInline {
+		return true
+	}
+	b, err := strconv.ParseBool(inlineVal)
+	if err != nil {
+		fail(fmt.Sprintf("%s expects true or false, got %q", flag, inlineVal))
+	}
+	return b
+}
+
+func splitInlineFlag(arg string) (flagName, val string, hasVal bool) {
+	if strings.HasPrefix(arg, "--") {
+		if idx := strings.IndexByte(arg, '='); idx > 2 {
+			return arg[:idx], arg[idx+1:], true
+		}
+	}
+	return arg, "", false
+}
+
+var typeExtensions = map[string][]string{
+	"py":         {"py", "pyi"},
+	"python":     {"py", "pyi"},
+	"ts":         {"ts", "tsx", "mts", "cts"},
+	"typescript": {"ts", "tsx", "mts", "cts"},
+	"js":         {"js", "jsx", "mjs", "cjs"},
+	"javascript": {"js", "jsx", "mjs", "cjs"},
+	"go":         {"go"},
+	"golang":     {"go"},
+	"swift":      {"swift"},
+	"rust":       {"rs"},
+	"rs":         {"rs"},
+	"c":          {"c", "h"},
+	"cpp":        {"c", "h", "cc", "cpp", "cxx", "hpp", "m", "mm"},
+	"objc":       {"m", "mm", "h"},
+	"java":       {"java"},
+	"kotlin":     {"kt", "kts"},
+	"kt":         {"kt", "kts"},
+	"rb":         {"rb"},
+	"ruby":       {"rb"},
+	"sh":         {"sh", "bash", "zsh"},
+	"shell":      {"sh", "bash", "zsh"},
+	"md":         {"md", "mdx", "markdown"},
+	"markdown":   {"md", "mdx", "markdown"},
+	"yaml":       {"yaml", "yml"},
+	"yml":        {"yaml", "yml"},
+	"json":       {"json", "jsonc"},
+	"toml":       {"toml"},
+	"html":       {"html", "htm"},
+	"css":        {"css", "scss", "less"},
+	"sql":        {"sql"},
+	"dart":       {"dart"},
+}
+
+func expandTypeExts(spec string) []string {
+	var out []string
+	for _, item := range strings.Split(spec, ",") {
+		t := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(item)), ".")
+		if t == "" {
+			continue
+		}
+		if mapped, ok := typeExtensions[t]; ok {
+			out = append(out, mapped...)
+		} else {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// expandShortCluster expands combined grep/rg short flags like -rn, -riw, -C3, -A10, -B2.
+func expandShortCluster(args []string) []string {
+	var out []string
+	afterDoubleDash := false
+	for _, raw := range args {
+		if afterDoubleDash {
+			out = append(out, raw)
+			continue
+		}
+		if raw == "--" {
+			afterDoubleDash = true
+			out = append(out, raw)
+			continue
+		}
+		if !strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, "--") || len(raw) <= 2 {
+			out = append(out, raw)
+			continue
+		}
+		// Attached numeric context flags: -C3, -A10, -B2
+		if (raw[1] == 'C' || raw[1] == 'A' || raw[1] == 'B') && raw[2] >= '0' && raw[2] <= '9' {
+			out = append(out, "-"+string(raw[1]), raw[2:])
+			continue
+		}
+		// Expand pure short-boolean flag clusters like -rn, -ri, -inw, -ls
+		allShortBool := true
+		for j := 1; j < len(raw); j++ {
+			switch raw[j] {
+			case 'r', 'R', 'n', 'E', 'H', 's', 'l', 'c', 'F', 'i', 'S', 'w', 'u', 'h', 'v':
+			default:
+				allShortBool = false
+			}
+		}
+		if allShortBool {
+			for j := 1; j < len(raw); j++ {
+				out = append(out, "-"+string(raw[j]))
+			}
+		} else {
+			out = append(out, raw)
+		}
+	}
+	return out
+}
+
+func main() {
+	args := os.Args[1:]
+	if len(args) == 0 {
+		usage()
+		os.Exit(0)
+	}
+
+	switch args[0] {
+	case "-h", "--help", "help":
+		usage()
+		return
+	case "-v", "--version", "version":
+		fmt.Println("agrep", version)
+		return
+	case "mcp":
+		if err := mcp.ServeStdio(); err != nil {
+			fail(err.Error())
+		}
+		return
+	case "stats":
+		fmt.Print(telemetry.Summary())
+		return
+	case "outline":
+		runOutline(args[1:])
+		return
+	case "map":
+		runMap(args[1:])
+		return
+	case "mac":
+		runMac(args[1:])
+		return
+	case "scope":
+		runSearch(append([]string{"--scope"}, args[1:]...))
+		return
+	case "sym":
+		runSearch(append([]string{"--symbols-only"}, args[1:]...))
+		return
+	case "batch":
+		runSearch(args[1:])
+		return
+	default:
+		runSearch(args)
+	}
+}
+
+func runSearch(rawArgs []string) {
+	args := expandShortCluster(rawArgs)
+	opts := engine.Options{
+		Mode:          engine.ModeCompact,
+		BudgetTokens:  0,
+		MaxLineLen:    180,
+		MaxScopeLines: 55,
+	}
+	var positional []string
+	budgetSet := false
+
+	for i := 0; i < len(args); i++ {
+		raw := args[i]
+		if raw == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		a, inlineVal, hasInline := splitInlineFlag(raw)
+		needVal := func() string {
+			if hasInline {
+				return inlineVal
+			}
+			if i+1 >= len(args) {
+				fail("missing value for flag " + a)
+			}
+			i++
+			return args[i]
+		}
+
+		switch a {
+		case "-h", "--help":
+			usage()
+			return
+		// Benign grep/rg muscle-memory flags (recursive, line-number, ERE, filename, color)
+		case "-r", "-R", "--recursive", "-n", "--line-number", "-E", "--extended-regexp", "-H", "--with-filename", "--no-heading":
+			_ = parseBoolFlag(a, inlineVal, hasInline)
+		case "--color", "--colour":
+			if hasInline {
+				_ = inlineVal
+			}
+		case "-s", "--scope":
+			if parseBoolFlag(a, inlineVal, hasInline) {
+				opts.Mode = engine.ModeScope
+			} else if opts.Mode == engine.ModeScope {
+				opts.Mode = engine.ModeCompact
+			}
+		case "-l", "--files", "--files-with-matches":
+			if parseBoolFlag(a, inlineVal, hasInline) {
+				opts.Mode = engine.ModeFiles
+			} else if opts.Mode == engine.ModeFiles {
+				opts.Mode = engine.ModeCompact
+			}
+		case "-c", "--count":
+			if parseBoolFlag(a, inlineVal, hasInline) {
+				opts.Mode = engine.ModeCount
+			} else if opts.Mode == engine.ModeCount {
+				opts.Mode = engine.ModeCompact
+			}
+		case "-m", "--mode":
+			v := needVal()
+			switch engine.Mode(v) {
+			case engine.ModeCompact, engine.ModeScope, engine.ModeFiles, engine.ModeCount, engine.ModeJSON:
+				opts.Mode = engine.Mode(v)
+			default:
+				fail(fmt.Sprintf("invalid --mode %q (valid: compact, scope, files, count, json)", v))
+			}
+		case "-q", "--query", "-e", "--regexp":
+			opts.Patterns = append(opts.Patterns, needVal())
+		case "-b", "--budget":
+			opts.BudgetTokens = parsePositiveInt(a, needVal())
+			budgetSet = true
+		case "-g", "--glob", "--include":
+			opts.Globs = append(opts.Globs, needVal())
+		case "-x", "--exclude":
+			opts.ExcludeGlobs = append(opts.ExcludeGlobs, needVal())
+		case "--exclude-dir":
+			d := strings.Trim(needVal(), "/")
+			if d != "" {
+				opts.ExcludeGlobs = append(opts.ExcludeGlobs, d, "*/"+d, d+"/*", "*/"+d+"/*")
+			}
+		case "-t", "--type", "--ext":
+			opts.ExtFilter = append(opts.ExtFilter, expandTypeExts(needVal())...)
+		case "-w", "--word-regexp":
+			opts.WordRegexp = parseBoolFlag(a, inlineVal, hasInline)
+		case "-F", "--fixed", "--fixed-strings":
+			opts.FixedStrings = parseBoolFlag(a, inlineVal, hasInline)
+		case "-i", "--ignore-case":
+			opts.IgnoreCase = parseBoolFlag(a, inlineVal, hasInline)
+		case "-S", "--case-sensitive":
+			opts.CaseSensitive = parseBoolFlag(a, inlineVal, hasInline)
+		case "-C", "--context":
+			opts.ContextLines = parseNonNegativeInt(a, needVal())
+		case "-B", "--before-context":
+			opts.BeforeLines = parseNonNegativeInt(a, needVal())
+		case "-A", "--after-context":
+			opts.AfterLines = parseNonNegativeInt(a, needVal())
+		case "--max-line":
+			opts.MaxLineLen = parsePositiveInt(a, needVal())
+		case "--max-per-file":
+			opts.MaxPerFile = parsePositiveInt(a, needVal())
+		case "--max-scope-lines":
+			opts.MaxScopeLines = parsePositiveInt(a, needVal())
+		case "--symbols-only":
+			opts.SymbolsOnly = parseBoolFlag(a, inlineVal, hasInline)
+		case "--tests":
+			opts.IncludeTests = parseBoolFlag(a, inlineVal, hasInline)
+		case "--all", "-u":
+			opts.IncludeNoise = parseBoolFlag(a, inlineVal, hasInline)
+		case "--hidden":
+			opts.IncludeHidden = parseBoolFlag(a, inlineVal, hasInline)
+		case "--no-fallback":
+			opts.NoFallback = parseBoolFlag(a, inlineVal, hasInline)
+		default:
+			if strings.HasPrefix(raw, "-") && len(raw) > 1 {
+				fail(fmt.Sprintf("unknown flag %q (run 'agrep --help' for valid flags)", raw))
+			}
+			positional = append(positional, raw)
+		}
+	}
+
+	if len(opts.Patterns) == 0 {
+		if len(positional) == 0 {
+			fail("missing search pattern (usage: agrep <pattern> [path...])")
+		}
+		opts.Patterns = []string{positional[0]}
+		positional = positional[1:]
+	}
+	opts.Paths = positional
+	if len(opts.Paths) == 0 {
+		opts.Paths = []string{"."}
+	}
+	if !budgetSet {
+		if opts.Mode == engine.ModeScope {
+			opts.BudgetTokens = 2000
+		} else {
+			opts.BudgetTokens = 1200
+		}
+	}
+
+	res, err := engine.Search(opts)
+	if err != nil {
+		fail(err.Error())
+	}
+
+	out := budget.FormatResult(res, opts)
+	fmt.Print(out)
+
+	telemetry.Record(telemetry.Event{
+		Command:      "cli:search",
+		Mode:         string(opts.Mode),
+		RawGrepBytes: res.RawGrepBytes,
+		EmittedBytes: len(out),
+		ElapsedMs:    res.ElapsedMs,
+		FilesMatched: res.FilesMatched,
+		UsedFallback: res.Fallback != nil,
+	})
+
+	if res.FilesMatched == 0 && res.Fallback == nil {
+		os.Exit(1)
+	}
+}
+
+func runOutline(args []string) {
+	budgetTok := 1500
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		raw := args[i]
+		a, inlineVal, hasInline := splitInlineFlag(raw)
+		needVal := func() string {
+			if hasInline {
+				return inlineVal
+			}
+			if i+1 >= len(args) {
+				fail("missing value for " + a)
+			}
+			i++
+			return args[i]
+		}
+		switch a {
+		case "-h", "--help":
+			usage()
+			return
+		case "-b", "--budget":
+			budgetTok = parsePositiveInt(a, needVal())
+		default:
+			if strings.HasPrefix(raw, "-") {
+				fail("unknown outline flag " + raw)
+			}
+			paths = append(paths, raw)
+		}
+	}
+	if len(paths) == 0 {
+		fail("outline requires at least one file path (usage: agrep outline <file...>)")
+	}
+	perFileBudget := budgetTok / len(paths)
+	if perFileBudget < 200 {
+		perFileBudget = 200
+	}
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			fail(err.Error())
+		}
+		lines := strings.Split(string(data), "\n")
+		syms := lang.ExtractSymbols(p, lines)
+		out := budget.FormatOutline(p, lines, syms, perFileBudget)
+		fmt.Print(out)
+		telemetry.Record(telemetry.Event{
+			Command:      "cli:outline",
+			Mode:         "outline",
+			RawGrepBytes: len(data),
+			EmittedBytes: len(out),
+			FilesMatched: 1,
+		})
+	}
+}
+
+func runMap(args []string) {
+	opts := engine.Options{BudgetTokens: 1400}
+	root := "."
+	for i := 0; i < len(args); i++ {
+		raw := args[i]
+		a, inlineVal, hasInline := splitInlineFlag(raw)
+		needVal := func() string {
+			if hasInline {
+				return inlineVal
+			}
+			if i+1 >= len(args) {
+				fail("missing value for " + a)
+			}
+			i++
+			return args[i]
+		}
+		switch a {
+		case "-h", "--help":
+			usage()
+			return
+		case "-b", "--budget":
+			opts.BudgetTokens = parsePositiveInt(a, needVal())
+		case "-t", "--type", "--ext":
+			opts.ExtFilter = append(opts.ExtFilter, expandTypeExts(needVal())...)
+		case "-g", "--glob":
+			opts.Globs = append(opts.Globs, needVal())
+		case "--all", "-u":
+			opts.IncludeNoise = parseBoolFlag(a, inlineVal, hasInline)
+		default:
+			if strings.HasPrefix(raw, "-") {
+				fail("unknown map flag " + raw)
+			}
+			root = raw
+		}
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		fail(err.Error())
+	}
+	entries, ms, err := engine.BuildRepoMap(root, opts)
+	if err != nil {
+		fail(err.Error())
+	}
+	fmt.Print(budget.FormatRepoMap(abs, entries, ms, opts.BudgetTokens))
+}
+
+func runMac(args []string) {
+	opts := macos.SpotlightOptions{Limit: 35, BudgetTokens: 1000}
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		raw := args[i]
+		a, inlineVal, hasInline := splitInlineFlag(raw)
+		needVal := func() string {
+			if hasInline {
+				return inlineVal
+			}
+			if i+1 >= len(args) {
+				fail("missing value for " + a)
+			}
+			i++
+			return args[i]
+		}
+		switch a {
+		case "-h", "--help":
+			usage()
+			return
+		case "--in", "-d":
+			opts.InDir = needVal()
+		case "--name", "-n":
+			opts.NameOnly = parseBoolFlag(a, inlineVal, hasInline)
+		case "--recent", "-r":
+			opts.Recent = needVal()
+		case "--kind", "-k":
+			opts.Kind = needVal()
+		case "--limit", "-l":
+			opts.Limit = parsePositiveInt(a, needVal())
+		case "-b", "--budget":
+			opts.BudgetTokens = parsePositiveInt(a, needVal())
+		default:
+			if strings.HasPrefix(raw, "-") {
+				fail("unknown mac flag " + raw)
+			}
+			positional = append(positional, raw)
+		}
+	}
+	if len(positional) > 0 {
+		opts.Query = strings.Join(positional, " ")
+	}
+	out, _, ms, err := macos.Search(opts)
+	if err != nil {
+		fail(err.Error())
+	}
+	fmt.Print(out)
+	telemetry.Record(telemetry.Event{
+		Command:      "cli:mac",
+		Mode:         "spotlight",
+		EmittedBytes: len(out),
+		ElapsedMs:    ms,
+	})
+}
