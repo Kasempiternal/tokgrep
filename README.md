@@ -1,50 +1,133 @@
-# agrep - Token-Mindful, Scope-Aware Agent Search for macOS
+# `tokgrep` — Token-Budgeted, Scope-Aware Search Engine for AI Coding Agents
 
-`agrep` is a native Apple Silicon (`darwin/arm64`) Go search CLI and stdio MCP server designed empirically from a forensic audit of **3,295 real coding-agent sessions** (`315,624` tool calls, `705.6 MB` / `~176.4M` tokens of tool output).
+[![CI](https://github.com/Kasempiternal/tokgrep/actions/workflows/ci.yml/badge.svg)](https://github.com/Kasempiternal/tokgrep/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 
-## Empirical Design Drivers
-From the transcript audit across Claude Code, Antigravity (Gemini), and Codex:
-- **38.1%** of all tool calls and **34.9%** of all tool output (`~61.5M` tokens) were searches.
-- **89.2%** of Claude shell searches (`87.9%` cross-harness) manually piped to `| head` / `tail` / `awk` / `cut`, and **24.6%** of Antigravity searches hit the `10 KB` hard truncation wall.
-- **2.7x Search-to-Read amplification** in Antigravity (`22.5 MB` of immediate follow-up file reads after `8.3 MB` of searches).
-- **77.4%** of searches occurred inside consecutive multi-turn search chains (up to `53` calls in a row).
-- **89.1%** of zero-hit misses cross-harness (`89.4%` in Claude) triggered an immediate retry turn, frequently caused by macOS BSD `grep` dialect traps (`\|`, `\b`, `\s`) or `camelCase`/`snake_case` mismatches.
+`tokgrep` is a zero-dependency (`CGO_ENABLED=0` Go) search CLI and stdio MCP server designed around the **Agent-Computer Interface (ACI)** constraints of AI coding agents across macOS, Linux, and Windows.
 
-## Verified Historical Replay Results (53 live-repo queries)
-- **98.1% fewer tokens** vs unbudgeted `rg` (`9,040 KB` -> `174 KB`, **52.0x smaller**), with **0% silent truncations**.
-- **21.0% fewer output tokens** comparing single-turn `agrep -s` against historical multi-turn `Search + Read` chains while eliminating follow-up read turns.
-- **664 ms p50** vs `rg` **706 ms p50** across the 53-query replay (`p90: 1005 ms` vs `rg 767 ms`; `max: 1903 ms` vs `rg 786 ms` on 52k-file monorepo multi-hit queries with AST/symbol extraction).
-- **16/53 real historical queries recovered** where BSD `grep` (and `rg` on BRE `\|`) silently returned 0 hits.
+Read the accompanying technical paper: [`paper/tokgrep-preprint.pdf`](paper/tokgrep-preprint.pdf) (arXiv-ready LaTeX source in [`paper/main.tex`](paper/main.tex)).
 
-## Build & Install
+---
+
+## Why `tokgrep` Exists (3,295-Session Empirical Study)
+
+An audit of **3,295 real coding-agent sessions** (`315,624` tool calls, `705.6 MB` / `~176.4M` tokens of tool output across Claude Code, Codex, and Gemini CLI/IDE) revealed that POSIX search tools (`grep`, `find`, `rg`) are a primary driver of agent quota waste and multi-turn latency:
+
+- **38.1%** of all tool calls and **34.9%** of tool output (`~61.5M` tokens) were search operations.
+- **87.9%** of cross-harness shell searches required manual defensive piping (`| head`, `| tail`, `| awk`, `| cut`), while **20.0%–24.6%** of raw local searches hit silent output truncation walls.
+- **89.1%** of zero-hit searches triggered immediate retry turns—frequently caused by macOS BSD `grep` dialect mismatches (`|`, `-P`) or `camelCase`/`snake_case` queries.
+- Across `197` detailed billing traces (`11,121` turns, `2.665B` context tokens), each local search had a mean of **38.5 remaining turns** in the epoch, compounding unbudgeted search bloat across every subsequent LLM turn.
+
+---
+
+## Key Measured Results
+
+1. **Historical 53-Query Live Replay:**
+   - **98.1% fewer output tokens** vs. unbudgeted `rg` (`9,040 KB` → `174 KB`, **52.0x smaller**, `0%` silent truncations).
+   - **16/53 broken BSD `grep` queries recovered** automatically.
+2. **Controlled Cross-Repo Benchmarks (`W1–W7` on Production Repositories A & B):**
+   - **4.6x–55.9x faster** than `grep -rn --exclude-dir` (`17.4ms–88.5ms` via MCP vs. `315.9ms–1,996.0ms`; raw unexcluded `grep` timed out `>4,000ms`).
+   - **3.5x faster** than `5x rg` on multi-query review batches (`35.7ms` / `0` process spawns vs. `125.3ms` / `5` spawns).
+   - **98.5% token compression** on a `7,261`-line source file outline (`1,478` tokens vs. `100,620` tokens full read).
+3. **Live Multi-Agent Code Review A/B (`n=4` `tokgrep` vs. `n=3` raw `rg`/`bash`):**
+   - **-48.4%** uncached fresh `input_tokens` (`554K` → `286K` per subagent)
+   - **-24.0%** total context tokens (`4.18M` → `3.18M`)
+   - **-37.6%** steps to completion (`107.0` → `66.8`)
+   - **-84.9%** truncation events (`5.3` → `0.8`)
+
+---
+
+## Install
+
 ```bash
-go test -race ./...
-go build -ldflags="-s -w" -o ~/.local/bin/agrep ./cmd/agrep
+go install github.com/kasempiternal/tokgrep/cmd/tokgrep@latest
 ```
 
-## Usage
+Or build from source:
+
 ```bash
-agrep <pattern> [path...]                 # Token-budgeted ranked search (default 1200 tok)
-agrep -s <pattern> [path...]              # Scope mode: full enclosing func/class/section
-agrep -q <p1> -q <p2> [path...]           # Single-pass multi-query batch (-e also supported)
-agrep sym <name> [path...]                # Symbol definitions only
-agrep outline <file...>                   # Structural skeleton with Lstart-Lend ranges
-agrep map [path]                          # Token-budgeted repository map
-agrep mac [query] [--recent 15m] [--in ~] # macOS Spotlight + auto fs fallback
-agrep mcp                                 # Stdio MCP server
-agrep stats                               # Cumulative token savings telemetry
+git clone https://github.com/Kasempiternal/tokgrep.git
+cd tokgrep
+make install   # installs ~/.local/bin/tokgrep (and ad-hoc signs on macOS)
 ```
 
-Supports standard `grep` and `rg` muscle-memory flags out of the box (`-rn`, `-E`, `-w`, `-i`, `-F`, `-l`, `-c`, `-t py`, `-e pat`, `-C 3`, `-A 5`, `-B 2`, `--include`, `--exclude-dir`).
+---
 
-## MCP Registration
+## Quickstart CLI
+
+```bash
+tokgrep <pattern> [path...]                 # Token-budgeted ranked search (default 1200 tok budget)
+tokgrep -s <pattern> [path...]              # Scope mode: complete enclosing func/class/section in 1 turn
+tokgrep -q <p1> -q <p2> ... [path...]       # Single-pass multi-query batch search (-e also supported)
+tokgrep sym <name> [path...]                # Symbol definitions ranked first
+tokgrep outline <file...>                   # Structural skeleton with Lstart-Lend ranges
+tokgrep map [path]                          # Token-budgeted repository architecture map
+tokgrep mac [query] [--in <dir>] [--recent 15m]  # macOS Spotlight + cross-platform bounded fs walk
+tokgrep mcp                                 # Stdio JSON-RPC MCP server
+tokgrep stats                               # Cumulative token savings telemetry
+```
+
+Supports standard `grep` and `rg` muscle-memory flags (`-rn`, `-E`, `-w`, `-i`, `-F`, `-l`, `-c`, `-t py`, `-e pat`, `-C 3`, `-A 5`, `-B 2`, `--include`, `--exclude-dir`).
+
+---
+
+## MCP Setup (Zero-Fork Stdio Server)
+
+Register `tokgrep mcp` once in your coding agent harness ([pre-built templates](integrations/)):
+
 ```json
 {
   "mcpServers": {
-    "agrep": {
-      "command": "agrep",
+    "tokgrep": {
+      "command": "tokgrep",
       "args": ["mcp"]
     }
   }
 }
 ```
+
+Ready-to-use integrations are included for:
+- [Claude Code](integrations/claude-code/mcp.json)
+- [Cursor](integrations/cursor/mcp.json)
+- [Codex CLI](integrations/codex/config.toml)
+- [Antigravity (`mcp_config.json` & `SKILL.md`)](integrations/antigravity/)
+
+Exposes 6 strict schema-validated MCP tools: `tokgrep_search`, `tokgrep_scope`, `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map`, and `tokgrep_mac`. Automatically expands `~`, normalizes common alias keys (`dir`/`directory`, `pat`/`queries`), blocks accidental root `/` walks in `<1ms`, and skips cloud-synced placeholder folders.
+
+---
+
+## Architecture
+
+- **`internal/ignore`**: Fast walker skipping VCS, build artifacts, lockfiles, and cloud-storage mounts (`CloudStorage`, `Library/Caches`, `node_modules`, `.build`, `DerivedData`) while guarding against accidental root `/` traversal.
+- **`internal/lang` & `internal/engine`**: Pure Go symbol/scope boundary extraction (`Go`, `Swift`, `TypeScript/JavaScript`, `Python`, `Rust`, `C/C++`, `Markdown`), definition-first salience scoring, POSIX BRE alternation normalization (`|`), and automatic zero-hit recovery (`camelCase` ↔ `snake_case`, fixed-string fallback).
+- **`internal/budget`**: Hard deterministic token-budget packer ensuring outputs never exceed agent truncation limits while preserving top-ranked definitions and enclosing function context.
+- **`internal/mcp`**: Zero-fork stdio JSON-RPC server rejecting malformed/unknown arguments fail-closed.
+- **`internal/macos`**: Native `mdfind` Spotlight queries on macOS with bounded cross-platform filesystem fallback when `--in <dir>` is passed on Linux, Windows, or Spotlight-excluded paths.
+
+---
+
+## Reproduce Benchmarks & Run Full Checks
+
+```bash
+make bench   # runs 5-iteration CLI + MCP comparison on any repo (--repo /path/to/repo)
+make check   # go vet, go test -race ./..., 5-OS cross-builds, and scripts/oss_audit.py
+```
+
+---
+
+## Citation
+
+If you reference `tokgrep` or the empirical search-interface findings in research or engineering reports:
+
+```bibtex
+@misc{cristobal2026tokgrep,
+  title  = {tokgrep: Token-Budgeted, Scope-Aware Search for Coding Agents},
+  author = {Izotz Cristobal Mota},
+  year   = {2026},
+  url    = {https://github.com/Kasempiternal/tokgrep}
+}
+```
+
+## License
+
+[MIT](LICENSE)

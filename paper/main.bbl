@@ -1,0 +1,75 @@
+\begin{thebibliography}{10}
+
+\bibitem{anthropic2024mcp}
+{Anthropic}.
+\newblock Model context protocol ({MCP}) specification.
+\newblock \url{https://modelcontextprotocol.io}, 2024.
+
+\bibitem{chen2026codegrep}
+Wuya Chen, Yihao Yang, Yang Cao, and Yue Lin.
+\newblock {CodeGrep}: An {RL}-trained retrieval agent for {LLM} coding agents.
+\newblock {\em arXiv preprint arXiv:2608.05886}, 2026.
+
+\bibitem{gallant2016ripgrep}
+Andrew Gallant.
+\newblock ripgrep: Recursively searches directories for a regex pattern.
+\newblock \url{https://github.com/BurntSushi/ripgrep}, 2016.
+
+\bibitem{gauthier2024aider}
+Paul Gauthier.
+\newblock Aider: {AI} pair programming in your terminal (repository map).
+\newblock \url{https://aider.chat/docs/repomap.html}, 2024.
+
+\bibitem{hu2026cost}
+Yi-Ran Hu, Nan Jiang, Shan-Chao Liang, Anik Dey, Yi~Wu, and Lin Tan.
+\newblock Analyzing and mitigating cost-inefficient behaviors in coding agents.
+\newblock {\em arXiv preprint arXiv:2609.30725}, 2026.
+
+\bibitem{jimenez2024swebench}
+Carlos~E. Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir
+  Press, and Karthik Narasimhan.
+\newblock {SWE-bench}: Can language models resolve real-world {GitHub} issues?
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2024.
+
+\bibitem{liu2024lost}
+Nelson~F. Liu, Kevin Lin, John Hewitt, Ashwin Paranjape, Michele Bevilacqua,
+  Fabio Petroni, and Percy Liang.
+\newblock Lost in the middle: How language models use long contexts.
+\newblock In {\em Transactions of the Association for Computational Linguistics
+  (TACL)}, 2024.
+
+\bibitem{wang2026greprag}
+Baoyi Wang, Xingliang Wang, Guochang Li, Chen Zhi, Junxiao Han, Xinkui Zhao,
+  Nan Wang, Shuiguang Deng, and Jianwei Yin.
+\newblock Better call grep: Evaluating and improving grep-like lexical
+  retrieval for repository-level code completion.
+\newblock {\em arXiv preprint arXiv:2601.23254}, 2026.
+
+\bibitem{wu1992agrep}
+Sun Wu and Udi Manber.
+\newblock Agrep --- a fast approximate pattern-matching tool.
+\newblock In {\em Proceedings of the USENIX Winter Technical Conference}, pages
+  153--162, 1992.
+
+\bibitem{xia2024agentless}
+Chunqiu~Steven Xia, Yinlin Deng, Soren Dunn, and Lingming Zhang.
+\newblock Agentless: Demystifying {LLM}-based software engineering agents.
+\newblock {\em arXiv preprint arXiv:2407.01489}, 2024.
+
+\bibitem{yang2024sweagent}
+John Yang, Carlos~E. Jimenez, Alexander Wettig, Kilian Lieret, Shunyu Yao,
+  Karthik Narasimhan, and Ofir Press.
+\newblock {SWE-agent}: Agent-computer interfaces enable automated software
+  engineering.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2024.
+
+\bibitem{yao2023react}
+Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan,
+  and Yuan Cao.
+\newblock {ReAct}: Synergizing reasoning and acting in language models.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2023.
+
+\end{thebibliography}
