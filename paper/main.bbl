@@ -10,6 +10,13 @@ Wuya Chen, Yihao Yang, Yang Cao, and Yue Lin.
 \newblock {CodeGrep}: An {RL}-trained retrieval agent for {LLM} coding agents.
 \newblock {\em arXiv preprint arXiv:2608.05886}, 2026.
 
+\bibitem{chen2025locagent}
+Zhaoling Chen, Xiangru Tang, Gangda Deng, Fang Wu, Jialong Wu, Zhiwei Jiang,
+  Viktor Prasanna, Arman Cohan, and Xingyao Wang.
+\newblock {LocAgent}: Graph-guided {LLM} agents for code localization.
+\newblock In {\em Proceedings of the Annual Meeting of the Association for
+  Computational Linguistics (ACL)}, 2025.
+
 \bibitem{gallant2016ripgrep}
 Andrew Gallant.
 \newblock ripgrep: Recursively searches directories for a regex pattern.
@@ -21,7 +28,7 @@ Paul Gauthier.
 \newblock \url{https://aider.chat/docs/repomap.html}, 2024.
 
 \bibitem{hu2026cost}
-Yi-Ran Hu, Nan Jiang, Shan-Chao Liang, Anik Dey, Yi~Wu, and Lin Tan.
+Yiran Hu, Nan Jiang, Shanchao Liang, Anik Dey, Yi~Wu, and Lin Tan.
 \newblock Analyzing and mitigating cost-inefficient behaviors in coding agents.
 \newblock {\em arXiv preprint arXiv:2609.30725}, 2026.
 
@@ -38,6 +45,14 @@ Nelson~F. Liu, Kevin Lin, John Hewitt, Ashwin Paranjape, Michele Bevilacqua,
 \newblock Lost in the middle: How language models use long contexts.
 \newblock In {\em Transactions of the Association for Computational Linguistics
   (TACL)}, 2024.
+
+\bibitem{ouyang2025repograph}
+Siru Ouyang, Wenhao Yu, Kaixin Ma, Zilin Xiao, Zhihan Zhang, Mengzhao Jia,
+  Jiawei Han, Hongming Zhang, and Dong Yu.
+\newblock {RepoGraph}: Enhancing {AI} software engineering with
+  repository-level code graph.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2025.
 
 \bibitem{wang2026greprag}
 Baoyi Wang, Xingliang Wang, Guochang Li, Chen Zhi, Junxiao Han, Xinkui Zhao,

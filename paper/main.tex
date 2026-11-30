@@ -3,7 +3,7 @@
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{lmodern}
-\usepackage[margin=0.68in,columnsep=0.24in]{geometry}
+\usepackage[margin=0.66in,columnsep=0.24in]{geometry}
 \usepackage{microtype}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
@@ -34,7 +34,7 @@
 \newcommand{\cmark}{\textcolor{emeraldDark}{\textbf{\checkmark}}}
 \newcommand{\xmark}{\textcolor{slateMid}{--}}
 
-\setlength{\parskip}{2.8pt}
+\setlength{\parskip}{1.9pt}
 \emergencystretch=1.5em
 \setlist[itemize]{leftmargin=1.1em,itemsep=1pt,topsep=2pt}
 
@@ -82,7 +82,7 @@ Unlike companion-model retrievers~\cite{chen2026codegrep}, LSP daemons, or vecto
 We analyzed two production corpora collected from real software engineering workflows:
 \begin{itemize}
   \item \textbf{Cross-Harness Telemetry Corpus ($\mathcal{D}_1$):} \textbf{3,295 sessions} across Claude Code, Codex CLI, and Gemini-based IDE/CLI agents totaling \textbf{315,624 tool calls} and \textbf{705.6\,MB} ($\approx$176.4M tokens) of captured tool output.
-  \item \textbf{Token-Accounting Trace ($\mathcal{D}_2$):} \textbf{197 consecutive sessions} over 6.31 days (\textbf{11,121 planner turns}) recording exact provider-billed \texttt{input\_tokens} (213.47M), \texttt{cache\_read\_tokens} (2.451B), and \texttt{output\_tokens} (15.11M)---totaling \textbf{2.665B context tokens} processed, including \textbf{1,148} local raw bash searches (\texttt{grep}/\texttt{rg}/\texttt{find}).
+  \item \textbf{Token-Accounting Trace ($\mathcal{D}_2$):} \textbf{197 consecutive sessions} over 6.31 days (\textbf{11,121 planner turns}) recording exact provider-billed \texttt{input\_tokens} (213.47M) and \texttt{cache\_read\_tokens} (2.451B)---totaling \textbf{2.665B input context tokens} (plus 15.11M \texttt{output\_tokens}), including \textbf{1,148} local shell searches (\textbf{1,094} raw POSIX \texttt{grep}/\texttt{rg}/\texttt{find} invocations and 54 early budgeted prototype calls).
 \end{itemize}
 
 \subsection{Taxonomy of POSIX Search Pathologies}
@@ -158,7 +158,7 @@ In $\mathcal{D}_2$, local raw bash searches occur with a mean of \textbf{$\bar{R
 \section{System Architecture}
 \label{sec:arch}
 
-\toolname\ is implemented in 3,918 lines of zero-dependency Go (\texttt{CGO\_ENABLED=0}) across seven internal packages (\texttt{ignore}, \texttt{lang}, \texttt{engine}, \texttt{budget}, \texttt{mcp}, \texttt{macos}, \texttt{telemetry}), producing static binaries for Linux, macOS, and Windows.
+\toolname\ is implemented in 4,126 lines of zero-dependency Go (\texttt{CGO\_ENABLED=0}) across seven internal packages (\texttt{ignore}, \texttt{lang}, \texttt{engine}, \texttt{budget}, \texttt{mcp}, \texttt{macos}, \texttt{telemetry}), producing static binaries for Linux, macOS, and Windows.
 
 \subsection{Noise-Aware Traversal and Fail-Closed Safety}
 \toolname\ combines \texttt{.gitignore} pruning with agent-specific exclusions (\texttt{.git}, \texttt{node\_modules}, \texttt{.build}, \texttt{DerivedData}, \texttt{.venv}, lockfiles, minified bundles, and macOS FileProvider \texttt{CloudStorage} mounts that hang directory walks in kernel uninterruptible sleep). The persistent MCP server additionally enforces a $<1$\,ms fail-closed guard refusing accidental filesystem root (\texttt{/}) walks unless \texttt{allow\_root=true} is explicitly passed.
@@ -174,14 +174,14 @@ Instead of outputting matches in arbitrary filesystem order, \texttt{engine.Sear
 where $d$ is whole-word hits on declaration lines (annotated with \texttt{$\star$}), $w$ is whole-word identifier hits, $\mathbb{I}_{\text{src}}$ rewards core source directories (\texttt{src/}, \texttt{internal/}, \texttt{pkg/}, \texttt{cmd/}), $\mathbb{I}_{\text{dirty}}$ boosts files modified in the active Git working tree, and $P_{\text{noise}}$ penalizes tests ($-20$ unless \texttt{--tests}), docs/configs ($-25$), and fixtures/mocks ($-20$).
 
 \subsection{Token-Budgeted Packing, Scope, and Recovery}
-Under a hard token budget $B$ (default $1200$ for search, $2000$ for scope, estimated as $\lceil\text{bytes}/4\rceil$), \texttt{budget.FormatResult} greedily packs top-scored files without tripping harness truncation across four views:
+Under a target token budget $B$ (default $1{,}200$ for search and $2{,}000$ for scope across CLI and MCP, estimated as $\lceil\text{bytes}/4\rceil$; bounded within $B + \Delta_{\text{footer}}$ to guarantee at least the top-ranked file and a compact overflow summary), \texttt{budget.FormatResult} greedily packs top-scored files without tripping harness truncation across four views:
 \begin{itemize}
   \item \textbf{Compact (\toolname\ \texttt{<pat>}):} Grouped by ranked file with enclosing symbol tags and centered 180-char windows.
   \item \textbf{Scope (\toolname\ \texttt{-s <pat>}):} Extracts balanced brace or indentation blocks of enclosing functions/classes in 1 turn (eliding bodies $>55$ lines while preserving boundaries).
   \item \textbf{Batch (\toolname\ \texttt{-q p1 -q p2}):} Evaluates multiple queries in one filesystem walk with zero extra spawns.
   \item \textbf{Outline \& Map (\texttt{outline}, \texttt{map}):} Produces exact \texttt{Lstart-Lend} file skeletons and concise repo maps under $1.5$K tokens.
 \end{itemize}
-To eliminate dialect and casing retries, \toolname\ normalizes POSIX BRE \texttt{|} alternation, accepts standard \texttt{grep}/\texttt{rg} flags (\texttt{-rn}, \texttt{-E}, \texttt{-w}, \texttt{-F}, \texttt{-C}), and runs a deterministic 3-step zero-hit fallback (case-insensitive $\rightarrow$ \texttt{camelCase}/\texttt{snake\_case} conversion $\rightarrow$ fixed-string literal). The persistent \texttt{mcp} mode serves six schema-validated JSON-RPC tools with alias normalization (\texttt{dir}$\rightarrow$\texttt{path}, \texttt{pat}/\texttt{queries}$\rightarrow$\texttt{pattern}) and cross-platform bounded filesystem fallback for recency/type queries (\texttt{mac}).
+To eliminate dialect and casing retries, \toolname\ normalizes POSIX BRE \texttt{|} alternation, falls back to literal matching on invalid regex syntax, accepts standard \texttt{grep}/\texttt{rg} flags (\texttt{-rn}, \texttt{-E}, \texttt{-w}, \texttt{-F}, \texttt{-C}), and runs a deterministic 4-stage zero-hit fallback (\texttt{camelCase}/\texttt{snake\_case}/\texttt{kebab-case} identifier splitting $\rightarrow$ case-insensitive retry $\rightarrow$ sub-token filename match $\rightarrow$ multi-token file co-occurrence). The persistent \texttt{mcp} mode serves six schema-validated JSON-RPC tools with alias normalization (\texttt{dir}$\rightarrow$\texttt{path}, \texttt{pat}/\texttt{queries}$\rightarrow$\texttt{pattern}) and cross-platform bounded filesystem fallback for recency/type queries (\texttt{mac}).
 
 \begin{table*}[t]
 \centering
@@ -319,7 +319,7 @@ Key takeaways from Table~\ref{tab:bench}:
 \end{itemize}
 
 \subsection{Live Multi-Agent Code-Review A/B Deployment}
-We evaluated live production efficiency across parallel code-review subagents running identical audit instructions on the same model tier before and after enabling \toolname\ guidance ($n{=}4$ pure-\toolname\ vs.\ $n{=}3$ baseline \texttt{rg}/bash subagents; Table~\ref{tab:ab} and Figure~\ref{fig:ab}). Across 241 live \texttt{stats} events, raw grep-equivalent volume dropped from 269,957.6\,KB ($\approx$69.11M tokens) to 701.2\,KB ($\approx$179.5K tokens, \textbf{99.7\%} raw reduction, 66.8\,ms mean, 7 live zero-hit recoveries). Because batching averaged \textbf{2.22 queries/turn} and eliminated 84.9\% of truncation events, \textbf{uncached fresh input tokens dropped by 48.4\%} and steps fell by \textbf{37.6\%}.
+We evaluated live production efficiency across parallel code-review subagents running identical audit instructions on the same model tier before and after enabling \toolname\ guidance ($n{=}4$ pure-\toolname\ vs.\ $n{=}3$ baseline \texttt{rg}/bash subagents; Table~\ref{tab:ab} and Figure~\ref{fig:ab}). Across 804 cumulative live telemetry events ($p_{50}=19.7$\,ms, \textbf{0/804} outputs $>46$\,KB; max 8.9\,KB), \toolname\ acts as an upfront context investor and heavy-tail clipper: at the median it invests $+0.5$\,KB over single-line \texttt{grep} (2,363\,B vs.\ 1,850\,B) to include symbol headers and 1-turn \texttt{-s} function bodies, while compressing $p_{90}$ output by \textbf{5.2$\times$} (30.2\,KB $\rightarrow$ 5.8\,KB) and clipping accidental multi-megabyte sweeps (up to 247\,MB raw stdout). In the code-review cohort (averaging \textbf{2.22 queries/turn}), \textbf{uncached fresh input tokens dropped by 48.4\%} and steps fell by \textbf{37.6\%}.
 
 \begin{table}[t]
 \centering
@@ -354,12 +354,14 @@ Avg.\ total context tokens & 4,176,411 & \textbf{3,175,851} & \textbf{$-24.0\%$}
 Yang et al.~\cite{yang2024sweagent} established that bounded ACI wrappers outperform raw shell primitives on SWE-bench~\cite{jimenez2024swebench}. Recent 2026 empirical studies reinforce our telemetry: Hu et al.~\cite{hu2026cost} document cost-inefficient retrieval loops in 79\%--98\% of coding tasks, Wang et al.~\cite{wang2026greprag} classify lexical retrieval breakdowns into coarse-retrieval and re-ranking failures (\texttt{GrepRAG}), and Chen et al.~\cite{chen2026codegrep} train a 14B GRPO retrieval agent (\texttt{CodeGrep}) cutting tokens by 19\% and rounds by 15\%. \toolname\ addresses the same bottlenecks deterministically at the tool boundary with zero model hosting or training cost.
 
 \paragraph{Code Search Tools and Repository Maps.}
-Wu and Manber's classic 1992 \texttt{agrep}~\cite{wu1992agrep} pioneered bit-parallel approximate string matching; whereas \texttt{agrep} targets edit-distance matching, \toolname\ addresses bounded-context token packing and agent dialect recovery. Modern systems either prioritize raw regex throughput (\texttt{ripgrep}~\cite{gallant2016ripgrep}), AST pattern rewriting (\texttt{ast-grep}), PageRank repository summaries (Aider~\cite{gauthier2024aider}, Agentless~\cite{xia2024agentless}), or stateful LSP/embedding daemons (\texttt{Serena}, \texttt{mgrep}). As summarized in Table~\ref{tab:compare}, \toolname\ uniquely combines zero-index cold start, hard token budgeting, 1-turn enclosing scope, dialect recovery, and MCP serving~\cite{anthropic2024mcp} in a single static binary.
+Wu and Manber's classic 1992 \texttt{agrep}~\cite{wu1992agrep} pioneered bit-parallel approximate string matching; whereas \texttt{agrep} targets edit-distance matching, \toolname\ addresses bounded-context token packing and agent dialect recovery. Modern systems either prioritize raw regex throughput (\texttt{ripgrep}~\cite{gallant2016ripgrep}; note naive \texttt{rg | head} pipes truncate in unranked path order without syntactic closure), AST rewriting (\texttt{ast-grep}), pre-built code graphs and PageRank repository maps (Aider~\cite{gauthier2024aider}, Agentless~\cite{xia2024agentless}, RepoGraph~\cite{ouyang2025repograph}, LocAgent~\cite{chen2025locagent}), or stateful LSP/embedding daemons (\texttt{Serena}, \texttt{mgrep}). As summarized in Table~\ref{tab:compare}, \toolname\ uniquely combines zero-index cold start, bounded token packing, 1-turn enclosing scope, dialect recovery, and MCP serving~\cite{anthropic2024mcp} in a single static binary.
 
 \section{Conclusion}
 POSIX search tools expose an unbudgeted, dialect-fragile interface poorly matched to autoregressive coding agents. Through an empirical audit of 315,624 tool calls and 2.665B context tokens, we quantified how silent truncation, Search-to-Read amplification, and 38.5-turn context compounding inflate token cost. By unifying salience-based token budgeting, 1-turn scope extraction, POSIX/casing recovery, and zero-fork MCP serving in \toolname, developers can eliminate truncation blind spots and cut uncached code-review token consumption by nearly half with zero external dependencies across macOS, Linux, and Windows.
 
-{\small
+{\footnotesize
+\let\oldthebibliography\thebibliography
+\renewcommand{\thebibliography}[1]{\oldthebibliography{#1}\setlength{\itemsep}{1.2pt}\setlength{\parskip}{0pt}}
 \bibliographystyle{plain}
 \bibliography{references}
 }
