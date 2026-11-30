@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/kasempiternal/agrep/internal/engine"
-	"github.com/kasempiternal/agrep/internal/lang"
+	"github.com/kasempiternal/tokgrep/internal/engine"
+	"github.com/kasempiternal/tokgrep/internal/lang"
 )
 
 func EstimateTokens(s string) int {
@@ -85,7 +85,7 @@ func FormatResult(res *engine.Result, opts engine.Options) string {
 	if len(patStr) > 80 {
 		patStr = patStr[:77] + "..."
 	}
-	fmt.Fprintf(&b, "# agrep %q (%d hits in %d/%d files, %.1fms)\n",
+	fmt.Fprintf(&b, "# tokgrep %q (%d hits in %d/%d files, %.1fms)\n",
 		patStr, res.TotalMatches, res.FilesMatched, res.FilesScanned, res.ElapsedMs)
 
 	if res.FilesMatched == 0 {

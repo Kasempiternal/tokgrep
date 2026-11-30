@@ -9,7 +9,7 @@ import (
 
 func TestSpotlightFallbackHonorsKindAndFailsClosed(t *testing.T) {
 	// Nonexistent --in must fail closed
-	if _, _, _, err := Search(SpotlightOptions{Query: "foo", InDir: "/nonexistent_agrep_test_dir_xyz"}); err == nil {
+	if _, _, _, err := Search(SpotlightOptions{Query: "foo", InDir: "/nonexistent_tokgrep_test_dir_xyz"}); err == nil {
 		t.Fatalf("expected error for nonexistent --in directory")
 	}
 
@@ -28,5 +28,22 @@ func TestSpotlightFallbackHonorsKindAndFailsClosed(t *testing.T) {
 	}
 	if len(hits) != 1 || !strings.HasSuffix(hits[0].Path, "report.pdf") {
 		t.Fatalf("expected only report.pdf under --kind pdf, got %+v\n%s", hits, out)
+	}
+}
+
+func TestFilesystemFallbackWithoutMdfind(t *testing.T) {
+	if _, _, _, err := searchWithBackend(SpotlightOptions{Query: "report"}, false); err == nil {
+		t.Fatalf("expected error when non-darwin backend runs without --in")
+	}
+
+	tmp := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tmp, "handler.go"), []byte("package main"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp, "notes.txt"), []byte("hello"), 0644)
+	out, hits, _, err := searchWithBackend(SpotlightOptions{Query: "handler", Kind: "code", InDir: tmp}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || !strings.HasSuffix(hits[0].Path, "handler.go") || !strings.Contains(out, "fs_walk") {
+		t.Fatalf("expected fs_walk hit for handler.go, got hits=%+v out=%s", hits, out)
 	}
 }

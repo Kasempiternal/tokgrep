@@ -7,9 +7,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/kasempiternal/agrep/internal/budget"
-	"github.com/kasempiternal/agrep/internal/engine"
-	"github.com/kasempiternal/agrep/internal/lang"
+	"github.com/kasempiternal/tokgrep/internal/budget"
+	"github.com/kasempiternal/tokgrep/internal/engine"
+	"github.com/kasempiternal/tokgrep/internal/lang"
 )
 
 func setupFixtureRepo(t *testing.T) string {

@@ -8,7 +8,7 @@ import (
 )
 
 func TestCLIMuscleMemoryFlags(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "agrep")
+	bin := filepath.Join(t.TempDir(), "tokgrep")
 	build := exec.Command("go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build failed: %v\n%s", err, string(out))
@@ -24,12 +24,12 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 	}
 	for _, args := range cases {
 		cmd := exec.Command(bin, args...)
-		cmd.Env = append(cmd.Environ(), "AGREP_NO_TELEMETRY=1")
+		cmd.Env = append(cmd.Environ(), "TOKGREP_NO_TELEMETRY=1")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("agrep %v failed: %v\n%s", args, err, string(out))
+			t.Fatalf("tokgrep %v failed: %v\n%s", args, err, string(out))
 		}
-		if !strings.HasPrefix(string(out), "# agrep ") {
+		if !strings.HasPrefix(string(out), "# tokgrep ") {
 			t.Fatalf("unexpected output for %v:\n%s", args, string(out))
 		}
 	}

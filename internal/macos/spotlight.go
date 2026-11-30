@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -156,8 +157,12 @@ func matchesKindFS(path string, isDir bool, kind string) bool {
 	}
 }
 
-// Search runs macOS Spotlight (mdfind) with structured filters and recency sorting.
+// Search runs macOS Spotlight (mdfind) on darwin and bounded filesystem search when --in is provided.
 func Search(opts SpotlightOptions) (string, []SpotlightHit, float64, error) {
+	return searchWithBackend(opts, runtime.GOOS == "darwin")
+}
+
+func searchWithBackend(opts SpotlightOptions, useSpotlight bool) (string, []SpotlightHit, float64, error) {
 	start := time.Now()
 	var clauses []string
 
@@ -187,7 +192,7 @@ func Search(opts SpotlightOptions) (string, []SpotlightHit, float64, error) {
 	}
 
 	if len(clauses) == 0 {
-		return "", nil, 0, fmt.Errorf("agrep mac requires a query, --recent, or --kind")
+		return "", nil, 0, fmt.Errorf("tokgrep mac requires a query, --recent, or --kind")
 	}
 
 	absInDir, err := expandExistingDir(opts.InDir)
@@ -196,43 +201,50 @@ func Search(opts SpotlightOptions) (string, []SpotlightHit, float64, error) {
 	}
 
 	expr := strings.Join(clauses, " && ")
-	args := []string{}
-	if absInDir != "" {
-		args = append(args, "-onlyin", absInDir)
-	}
-	args = append(args, expr)
-
-	cmd := exec.Command("/usr/bin/mdfind", args...)
-	out, err := cmd.Output()
-	if err != nil {
-		return "", nil, 0, fmt.Errorf("mdfind failed: %w", err)
-	}
-
-	lines := bytes.Split(bytes.TrimSpace(out), []byte("\n"))
 	var hits []SpotlightHit
-	for _, raw := range lines {
-		p := strings.TrimSpace(string(raw))
-		if p == "" {
-			continue
-		}
-		if !strings.Contains(absInDir, "Library") &&
-			(strings.Contains(p, "/Library/Caches/") || strings.Contains(p, "/.Trash/") || strings.Contains(p, "/node_modules/")) {
-			continue
-		}
-		fi, err := os.Stat(p)
-		if err != nil {
-			continue
-		}
-		hits = append(hits, SpotlightHit{
-			Path:    p,
-			Size:    fi.Size(),
-			ModTime: fi.ModTime(),
-		})
-	}
+	sourceTag := "spotlight"
 
-	sort.Slice(hits, func(i, j int) bool {
-		return hits[i].ModTime.After(hits[j].ModTime)
-	})
+	if useSpotlight {
+		args := []string{}
+		if absInDir != "" {
+			args = append(args, "-onlyin", absInDir)
+		}
+		args = append(args, expr)
+
+		cmd := exec.Command("/usr/bin/mdfind", args...)
+		out, err := cmd.Output()
+		if err != nil {
+			if absInDir == "" {
+				return "", nil, 0, fmt.Errorf("mdfind failed: %w", err)
+			}
+		} else {
+			lines := bytes.Split(bytes.TrimSpace(out), []byte("\n"))
+			for _, raw := range lines {
+				p := strings.TrimSpace(string(raw))
+				if p == "" {
+					continue
+				}
+				if !strings.Contains(absInDir, "Library") &&
+					(strings.Contains(p, "/Library/Caches/") || strings.Contains(p, "/.Trash/") || strings.Contains(p, "/node_modules/")) {
+					continue
+				}
+				fi, err := os.Stat(p)
+				if err != nil {
+					continue
+				}
+				hits = append(hits, SpotlightHit{
+					Path:    p,
+					Size:    fi.Size(),
+					ModTime: fi.ModTime(),
+				})
+			}
+			sort.Slice(hits, func(i, j int) bool {
+				return hits[i].ModTime.After(hits[j].ModTime)
+			})
+		}
+	} else if absInDir == "" {
+		return "", nil, 0, fmt.Errorf("system-wide Spotlight index requires macOS; pass --in <dir> for bounded filesystem search on %s", runtime.GOOS)
+	}
 
 	limit := opts.Limit
 	if limit <= 0 {
@@ -244,59 +256,24 @@ func Search(opts SpotlightOptions) (string, []SpotlightHit, float64, error) {
 	}
 
 	elapsed := float64(time.Since(start).Microseconds()) / 1000.0
-	sourceTag := "spotlight"
 
-	// If scoped to an --in directory excluded from Spotlight (common for dev folders or /tmp),
-	// fall back automatically to a bounded filesystem walk honoring Query, Recent, and Kind.
+	// If scoped to an --in directory excluded from Spotlight or running on non-darwin,
+	// run a bounded filesystem walk honoring Query, Recent, and Kind.
 	if len(hits) == 0 && absInDir != "" {
-		var cutoff time.Time
-		if opts.Recent != "" {
-			if secs, err := parseRecentSeconds(opts.Recent); err == nil && secs > 0 {
-				cutoff = time.Now().Add(-time.Duration(secs) * time.Second)
-			}
-		}
-		lowQ := strings.ToLower(opts.Query)
-		visited := 0
-		_ = filepath.WalkDir(absInDir, func(p string, d os.DirEntry, err error) error {
-			if err != nil || visited > 30000 || p == absInDir {
-				return nil
-			}
-			base := d.Name()
-			isDir := d.IsDir()
-			if isDir {
-				if base == ".git" || base == "node_modules" || base == "DerivedData" || base == ".build" || base == "Pods" {
-					return filepath.SkipDir
-				}
-			}
-			visited++
-			if !matchesKindFS(p, isDir, opts.Kind) {
-				return nil
-			}
-			if lowQ != "" && !strings.Contains(strings.ToLower(base), lowQ) && !strings.Contains(strings.ToLower(p), lowQ) {
-				return nil
-			}
-			fi, serr := d.Info()
-			if serr != nil {
-				return nil
-			}
-			if !cutoff.IsZero() && fi.ModTime().Before(cutoff) {
-				return nil
-			}
-			hits = append(hits, SpotlightHit{Path: p, Size: fi.Size(), ModTime: fi.ModTime()})
-			if isDir && strings.EqualFold(opts.Kind, "app") && strings.HasSuffix(strings.ToLower(base), ".app") {
-				return filepath.SkipDir
-			}
-			return nil
-		})
+		hits = walkScopedFilesystem(absInDir, opts)
 		if len(hits) > 0 {
 			sort.Slice(hits, func(i, j int) bool { return hits[i].ModTime.After(hits[j].ModTime) })
-			sourceTag = "fs_fallback(not_spotlight_indexed)"
+			if useSpotlight {
+				sourceTag = "fs_fallback(not_spotlight_indexed)"
+			} else {
+				sourceTag = "fs_walk"
+			}
 			elapsed = float64(time.Since(start).Microseconds()) / 1000.0
 		}
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# agrep mac:%s (%d hits, %.1fms) [%s]\n", sourceTag, len(hits), elapsed, expr)
+	fmt.Fprintf(&b, "# tokgrep mac:%s (%d hits, %.1fms) [%s]\n", sourceTag, len(hits), elapsed, expr)
 	home, _ := os.UserHomeDir()
 	shown := 0
 	for i, h := range hits {
@@ -318,6 +295,50 @@ func Search(opts SpotlightOptions) (string, []SpotlightHit, float64, error) {
 		fmt.Fprintf(&b, "... +%d more hits | narrow with --in <dir>, --kind, or --recent\n", len(hits)-shown)
 	}
 	return b.String(), hits, elapsed, nil
+}
+
+func walkScopedFilesystem(absInDir string, opts SpotlightOptions) []SpotlightHit {
+	var hits []SpotlightHit
+	var cutoff time.Time
+	if opts.Recent != "" {
+		if secs, err := parseRecentSeconds(opts.Recent); err == nil && secs > 0 {
+			cutoff = time.Now().Add(-time.Duration(secs) * time.Second)
+		}
+	}
+	lowQ := strings.ToLower(opts.Query)
+	visited := 0
+	_ = filepath.WalkDir(absInDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || visited > 30000 || p == absInDir {
+			return nil
+		}
+		base := d.Name()
+		isDir := d.IsDir()
+		if isDir {
+			if base == ".git" || base == "node_modules" || base == "DerivedData" || base == ".build" || base == "Pods" {
+				return filepath.SkipDir
+			}
+		}
+		visited++
+		if !matchesKindFS(p, isDir, opts.Kind) {
+			return nil
+		}
+		if lowQ != "" && !strings.Contains(strings.ToLower(base), lowQ) && !strings.Contains(strings.ToLower(p), lowQ) {
+			return nil
+		}
+		fi, serr := d.Info()
+		if serr != nil {
+			return nil
+		}
+		if !cutoff.IsZero() && fi.ModTime().Before(cutoff) {
+			return nil
+		}
+		hits = append(hits, SpotlightHit{Path: p, Size: fi.Size(), ModTime: fi.ModTime()})
+		if isDir && strings.EqualFold(opts.Kind, "app") && strings.HasSuffix(strings.ToLower(base), ".app") {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return hits
 }
 
 func humanSize(n int64) string {

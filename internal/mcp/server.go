@@ -7,13 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
-	"github.com/kasempiternal/agrep/internal/budget"
-	"github.com/kasempiternal/agrep/internal/engine"
-	"github.com/kasempiternal/agrep/internal/lang"
-	"github.com/kasempiternal/agrep/internal/macos"
-	"github.com/kasempiternal/agrep/internal/telemetry"
+	"github.com/kasempiternal/tokgrep/internal/budget"
+	"github.com/kasempiternal/tokgrep/internal/engine"
+	"github.com/kasempiternal/tokgrep/internal/lang"
+	"github.com/kasempiternal/tokgrep/internal/macos"
+	"github.com/kasempiternal/tokgrep/internal/telemetry"
 )
 
 type rpcRequest struct {
@@ -93,7 +94,7 @@ func handle(req rpcRequest) *rpcResponse {
 					"tools": map[string]any{},
 				},
 				"serverInfo": map[string]any{
-					"name":    "agrep",
+					"name":    "tokgrep",
 					"version": "1.1.0",
 				},
 			},
@@ -133,11 +134,56 @@ func handle(req rpcRequest) *rpcResponse {
 	}
 }
 
-func strArg(m map[string]any, k string) string {
-	if v, ok := m[k].(string); ok {
-		return v
+func strArg(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && v != "" {
+			return v
+		}
 	}
 	return ""
+}
+
+func expandUserPath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if strings.HasPrefix(p, "~/") || p == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+func resolveSafeRepoPath(raw string, allowRoot bool) (string, error) {
+	p := expandUserPath(raw)
+	if p == "" {
+		p = "."
+	}
+	abs, err := filepath.Abs(p)
+	if err == nil && filepath.Clean(abs) == "/" && !allowRoot {
+		return "", fmt.Errorf("refusing to walk filesystem root \"/\" (pass an explicit project directory in \"path\", or use tokgrep_mac for whole-disk Spotlight search)")
+	}
+	return p, nil
+}
+
+func validateAllowedKeys(tool string, args map[string]any, allowed ...string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(allowed))
+	for _, k := range allowed {
+		set[k] = struct{}{}
+	}
+	for k := range args {
+		if _, ok := set[k]; !ok {
+			sorted := append([]string(nil), allowed...)
+			sort.Strings(sorted)
+			return fmt.Errorf("unknown argument %q for %s (valid keys: %s)", k, tool, strings.Join(sorted, ", "))
+		}
+	}
+	return nil
 }
 
 func positiveIntArg(m map[string]any, k string, def int) (int, error) {
@@ -171,15 +217,17 @@ func boolArg(m map[string]any, k string) bool {
 	return false
 }
 
-func strSliceArg(m map[string]any, k string) []string {
-	raw, ok := m[k].([]any)
-	if !ok {
-		return nil
-	}
+func strSliceArg(m map[string]any, keys ...string) []string {
 	var out []string
-	for _, x := range raw {
-		if s, ok := x.(string); ok && s != "" {
-			out = append(out, s)
+	for _, k := range keys {
+		raw, ok := m[k].([]any)
+		if !ok {
+			continue
+		}
+		for _, x := range raw {
+			if s, ok := x.(string); ok && s != "" {
+				out = append(out, s)
+			}
 		}
 	}
 	return out
@@ -187,21 +235,33 @@ func strSliceArg(m map[string]any, k string) []string {
 
 func callTool(name string, args map[string]any) (string, bool) {
 	switch name {
-	case "agrep_search", "agrep_scope", "agrep_batch":
+	case "tokgrep_search", "tokgrep_scope", "tokgrep_batch":
+		if err := validateAllowedKeys(
+			name,
+			args,
+			"pattern", "pat", "query", "regex",
+			"patterns", "queries",
+			"path", "dir", "directory", "root",
+			"mode", "budget_tokens", "max_line_len", "max_scope_lines",
+			"globs", "exts", "symbols_only", "word_regexp", "context_lines",
+			"fixed", "ignore_case", "include_tests", "include_noise", "allow_root",
+		); err != nil {
+			return "error: " + err.Error(), true
+		}
 		var patterns []string
-		if p := strArg(args, "pattern"); p != "" {
+		if p := strArg(args, "pattern", "pat", "query", "regex"); p != "" {
 			patterns = append(patterns, p)
 		}
-		patterns = append(patterns, strSliceArg(args, "patterns")...)
+		patterns = append(patterns, strSliceArg(args, "patterns", "queries")...)
 		if len(patterns) == 0 {
-			return "error: pattern or patterns is required", true
+			return "error: pattern (or patterns) is required", true
 		}
-		path := strArg(args, "path")
-		if path == "" {
-			path = "."
+		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root"), boolArg(args, "allow_root"))
+		if err != nil {
+			return "error: " + err.Error(), true
 		}
 		mode := engine.ModeCompact
-		if name == "agrep_scope" {
+		if name == "tokgrep_scope" {
 			mode = engine.ModeScope
 		} else if ms := strArg(args, "mode"); ms != "" {
 			switch engine.Mode(ms) {
@@ -260,8 +320,11 @@ func callTool(name string, args map[string]any) (string, bool) {
 		})
 		return out, false
 
-	case "agrep_outline":
-		path := strArg(args, "path")
+	case "tokgrep_outline":
+		if err := validateAllowedKeys(name, args, "path", "file", "budget_tokens"); err != nil {
+			return "error: " + err.Error(), true
+		}
+		path := expandUserPath(strArg(args, "path", "file"))
 		if path == "" {
 			return "error: path is required", true
 		}
@@ -277,7 +340,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 		syms := lang.ExtractSymbols(path, lines)
 		out := budget.FormatOutline(path, lines, syms, budgetTok)
 		telemetry.Record(telemetry.Event{
-			Command:      "mcp:agrep_outline",
+			Command:      "mcp:tokgrep_outline",
 			Mode:         "outline",
 			RawGrepBytes: len(data),
 			EmittedBytes: len(out),
@@ -285,10 +348,13 @@ func callTool(name string, args map[string]any) (string, bool) {
 		})
 		return out, false
 
-	case "agrep_map":
-		path := strArg(args, "path")
-		if path == "" {
-			path = "."
+	case "tokgrep_map":
+		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "budget_tokens", "exts", "globs", "allow_root"); err != nil {
+			return "error: " + err.Error(), true
+		}
+		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root"), boolArg(args, "allow_root"))
+		if err != nil {
+			return "error: " + err.Error(), true
 		}
 		budgetTok, err := positiveIntArg(args, "budget_tokens", 1400)
 		if err != nil {
@@ -304,7 +370,10 @@ func callTool(name string, args map[string]any) (string, bool) {
 		}
 		return budget.FormatRepoMap(abs, entries, ms, budgetTok), false
 
-	case "agrep_mac":
+	case "tokgrep_mac":
+		if err := validateAllowedKeys(name, args, "query", "pattern", "pat", "in_dir", "dir", "path", "directory", "name_only", "recent", "kind", "limit", "budget_tokens"); err != nil {
+			return "error: " + err.Error(), true
+		}
 		limit, err := positiveIntArg(args, "limit", 35)
 		if err != nil {
 			return "error: " + err.Error(), true
@@ -314,8 +383,8 @@ func callTool(name string, args map[string]any) (string, bool) {
 			return "error: " + err.Error(), true
 		}
 		out, _, _, err := macos.Search(macos.SpotlightOptions{
-			Query:        strArg(args, "query"),
-			InDir:        strArg(args, "in_dir"),
+			Query:        strArg(args, "query", "pattern", "pat"),
+			InDir:        expandUserPath(strArg(args, "in_dir", "dir", "path", "directory")),
 			NameOnly:     boolArg(args, "name_only"),
 			Recent:       strArg(args, "recent"),
 			Kind:         strArg(args, "kind"),
@@ -335,7 +404,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 func toolSchemas() []map[string]any {
 	return []map[string]any{
 		{
-			"name":        "agrep_search",
+			"name":        "tokgrep_search",
 			"description": "Token-budgeted, relevance-ranked, symbol-tagged code search with auto-fallback on zero hits and zero silent truncation. Prefer over raw grep/rg.",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -360,7 +429,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "agrep_scope",
+			"name":        "tokgrep_scope",
 			"description": "Search code and return the exact enclosing function, class, struct, or Markdown section around each match in one turn (eliminates follow-up Read calls).",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -375,7 +444,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "agrep_batch",
+			"name":        "tokgrep_batch",
 			"description": "Run multiple search patterns in a single parallel disk pass with shared token budget (replaces multi-turn grep chains).",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -390,7 +459,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "agrep_outline",
+			"name":        "tokgrep_outline",
 			"description": "Extract structural skeleton (classes, structs, functions, methods, headings) with exact Lstart-Lend ranges without reading the whole file.",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -402,7 +471,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "agrep_map",
+			"name":        "tokgrep_map",
 			"description": "Token-budgeted repository map showing files, line counts, git-dirty flags, and top symbols (replaces find/tree/ls).",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -414,7 +483,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "agrep_mac",
+			"name":        "tokgrep_mac",
 			"description": "Instant macOS Spotlight search across local disk by query, filename, kind (code/pdf/image/doc/app/dir), or recency (e.g. 10m, 2h, 7d).",
 			"inputSchema": map[string]any{
 				"type": "object",

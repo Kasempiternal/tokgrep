@@ -42,6 +42,7 @@ var defaultIgnoredDirs = map[string]bool{
 	"vendor":        true,
 	"xcuserdata":    true,
 	".xcresult":     true,
+	"CloudStorage":  true,
 }
 
 var defaultNoiseFiles = map[string]bool{
@@ -143,14 +144,14 @@ func New(root string, includeNoise, includeHidden bool) *Matcher {
 	}
 	if !includeNoise {
 		m.loadGitignore(filepath.Join(root, ".gitignore"), "")
-		m.loadGitignore(filepath.Join(root, ".agrepignore"), "")
+		m.loadGitignore(filepath.Join(root, ".tokgrepignore"), "")
 	}
 	return m
 }
 
-// ExtendWithDir returns a child Matcher if dirAbs contains a nested .gitignore or .agrepignore.
-func (m *Matcher) ExtendWithDir(dirAbs, dirRel string, hasGitignore, hasAgrepignore bool) *Matcher {
-	if m.IncludeNoise || (!hasGitignore && !hasAgrepignore) {
+// ExtendWithDir returns a child Matcher if dirAbs contains a nested .gitignore or .tokgrepignore.
+func (m *Matcher) ExtendWithDir(dirAbs, dirRel string, hasGitignore, hasTokgrepignore bool) *Matcher {
+	if m.IncludeNoise || (!hasGitignore && !hasTokgrepignore) {
 		return m
 	}
 	cp := make([]rule, len(m.rules))
@@ -164,8 +165,8 @@ func (m *Matcher) ExtendWithDir(dirAbs, dirRel string, hasGitignore, hasAgrepign
 	if hasGitignore {
 		child.loadGitignore(filepath.Join(dirAbs, ".gitignore"), prefix)
 	}
-	if hasAgrepignore {
-		child.loadGitignore(filepath.Join(dirAbs, ".agrepignore"), prefix)
+	if hasTokgrepignore {
+		child.loadGitignore(filepath.Join(dirAbs, ".tokgrepignore"), prefix)
 	}
 	return child
 }

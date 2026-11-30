@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/kasempiternal/agrep/internal/ignore"
-	"github.com/kasempiternal/agrep/internal/lang"
+	"github.com/kasempiternal/tokgrep/internal/ignore"
+	"github.com/kasempiternal/tokgrep/internal/lang"
 )
 
 type Mode string
@@ -459,19 +459,19 @@ func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanne
 				if err == nil {
 					activeIgn := dt.ign
 					if dt.dirRel != "" && !activeIgn.IncludeNoise {
-						hasGI, hasAI := false, false
+						hasGI, hasTI := false, false
 						for _, e := range entries {
 							if !e.IsDir() {
 								switch e.Name() {
 								case ".gitignore":
 									hasGI = true
-								case ".agrepignore":
-									hasAI = true
+								case ".tokgrepignore":
+									hasTI = true
 								}
 							}
 						}
-						if hasGI || hasAI {
-							activeIgn = activeIgn.ExtendWithDir(dt.dirAbs, dt.dirRel, hasGI, hasAI)
+						if hasGI || hasTI {
+							activeIgn = activeIgn.ExtendWithDir(dt.dirAbs, dt.dirRel, hasGI, hasTI)
 						}
 					}
 

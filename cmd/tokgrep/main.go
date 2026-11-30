@@ -7,29 +7,29 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/kasempiternal/agrep/internal/budget"
-	"github.com/kasempiternal/agrep/internal/engine"
-	"github.com/kasempiternal/agrep/internal/lang"
-	"github.com/kasempiternal/agrep/internal/macos"
-	"github.com/kasempiternal/agrep/internal/mcp"
-	"github.com/kasempiternal/agrep/internal/telemetry"
+	"github.com/kasempiternal/tokgrep/internal/budget"
+	"github.com/kasempiternal/tokgrep/internal/engine"
+	"github.com/kasempiternal/tokgrep/internal/lang"
+	"github.com/kasempiternal/tokgrep/internal/macos"
+	"github.com/kasempiternal/tokgrep/internal/mcp"
+	"github.com/kasempiternal/tokgrep/internal/telemetry"
 )
 
 const version = "1.1.0"
 
 func usage() {
-	fmt.Print(`agrep ` + version + ` - Token-mindful, scope-aware macOS agent search engine
+	fmt.Print(`tokgrep ` + version + ` - Token-mindful, scope-aware agent search engine
 
 USAGE:
-  agrep <pattern> [path...]                 Compact symbol-tagged search (default 1200 tok budget)
-  agrep -s <pattern> [path...]              Scope mode: return enclosing func/class/section blocks
-  agrep -q <p1> -q <p2> ... [path...]       Single-pass multi-query batch search
-  agrep sym <name> [path...]                Find symbol definitions first
-  agrep outline <file...>                   Structural skeleton with Lstart-Lend ranges
-  agrep map [path]                          Token-budgeted repo architecture map
-  agrep mac [query] [--recent 15m] [--in ~] Instant macOS Spotlight search
-  agrep mcp                                 Start stdio MCP server
-  agrep stats                               Show cumulative token savings telemetry
+  tokgrep <pattern> [path...]                 Compact symbol-tagged search (default 1200 tok budget)
+  tokgrep -s <pattern> [path...]              Scope mode: return enclosing func/class/section blocks
+  tokgrep -q <p1> -q <p2> ... [path...]       Single-pass multi-query batch search
+  tokgrep sym <name> [path...]                Find symbol definitions first
+  tokgrep outline <file...>                   Structural skeleton with Lstart-Lend ranges
+  tokgrep map [path]                          Token-budgeted repo architecture map
+  tokgrep mac [query] [--recent 15m] [--in ~] macOS Spotlight + cross-platform fs search
+  tokgrep mcp                                 Start stdio MCP server
+  tokgrep stats                               Show cumulative token savings telemetry
 
 FLAGS (search / scope / sym):
   -s, --scope              Return enclosing function/struct/class/heading blocks
@@ -58,7 +58,7 @@ FLAGS (search / scope / sym):
 }
 
 func fail(msg string) {
-	fmt.Fprintln(os.Stderr, "agrep error:", msg)
+	fmt.Fprintln(os.Stderr, "tokgrep error:", msg)
 	os.Exit(2)
 }
 
@@ -203,7 +203,7 @@ func main() {
 		usage()
 		return
 	case "-v", "--version", "version":
-		fmt.Println("agrep", version)
+		fmt.Println("tokgrep", version)
 		return
 	case "mcp":
 		if err := mcp.ServeStdio(); err != nil {
@@ -350,7 +350,7 @@ func runSearch(rawArgs []string) {
 			opts.NoFallback = parseBoolFlag(a, inlineVal, hasInline)
 		default:
 			if strings.HasPrefix(raw, "-") && len(raw) > 1 {
-				fail(fmt.Sprintf("unknown flag %q (run 'agrep --help' for valid flags)", raw))
+				fail(fmt.Sprintf("unknown flag %q (run 'tokgrep --help' for valid flags)", raw))
 			}
 			positional = append(positional, raw)
 		}
@@ -358,7 +358,7 @@ func runSearch(rawArgs []string) {
 
 	if len(opts.Patterns) == 0 {
 		if len(positional) == 0 {
-			fail("missing search pattern (usage: agrep <pattern> [path...])")
+			fail("missing search pattern (usage: tokgrep <pattern> [path...])")
 		}
 		opts.Patterns = []string{positional[0]}
 		positional = positional[1:]
@@ -428,7 +428,7 @@ func runOutline(args []string) {
 		}
 	}
 	if len(paths) == 0 {
-		fail("outline requires at least one file path (usage: agrep outline <file...>)")
+		fail("outline requires at least one file path (usage: tokgrep outline <file...>)")
 	}
 	perFileBudget := budgetTok / len(paths)
 	if perFileBudget < 200 {

@@ -26,11 +26,11 @@ func logPath() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".cache", "agrep", "telemetry.jsonl")
+	return filepath.Join(home, ".cache", "tokgrep", "telemetry.jsonl")
 }
 
 func Record(ev Event) {
-	if os.Getenv("AGREP_NO_TELEMETRY") == "1" {
+	if os.Getenv("TOKGREP_NO_TELEMETRY") == "1" {
 		return
 	}
 	p := logPath()
@@ -60,7 +60,7 @@ func Summary() string {
 	p := logPath()
 	f, err := os.Open(p)
 	if err != nil {
-		return "No agrep telemetry recorded yet (" + p + ").\n"
+		return "No tokgrep telemetry recorded yet (" + p + ").\n"
 	}
 	defer f.Close()
 
@@ -84,14 +84,14 @@ func Summary() string {
 		}
 	}
 	if count == 0 {
-		return "No agrep telemetry events yet.\n"
+		return "No tokgrep telemetry events yet.\n"
 	}
 	pct := 0.0
 	if totalRaw > 0 {
 		pct = 100.0 * float64(totalRaw-totalEmitted) / float64(totalRaw)
 	}
 	return fmt.Sprintf(
-		"# agrep telemetry (%d calls, avg %.1fms)\n  raw grep equiv: %.1f KB (~%d tok)\n  agrep emitted:  %.1f KB (~%d tok)\n  tokens saved:   ~%d tok (%.1f%% reduction)\n  zero-hit saves: %d fallback recoveries\n",
+		"# tokgrep telemetry (%d calls, avg %.1fms)\n  raw grep equiv: %.1f KB (~%d tok)\n  tokgrep emitted:  %.1f KB (~%d tok)\n  tokens saved:   ~%d tok (%.1f%% reduction)\n  zero-hit saves: %d fallback recoveries\n",
 		count, totalMs/float64(count),
 		float64(totalRaw)/1024, totalRaw/4,
 		float64(totalEmitted)/1024, totalEmitted/4,
