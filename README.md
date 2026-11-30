@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Kasempiternal/tokgrep/actions/workflows/ci.yml/badge.svg)](https://github.com/Kasempiternal/tokgrep/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24691485.svg)](https://doi.org/10.5281/zenodo.24691485)
 
 `tokgrep` is a zero-dependency (`CGO_ENABLED=0` Go) search CLI and stdio MCP server designed around the **Agent-Computer Interface (ACI)** constraints of AI coding agents across macOS, Linux, and Windows.
 
@@ -124,6 +125,7 @@ If you reference `tokgrep` or the empirical search-interface findings in researc
   title  = {tokgrep: Token-Budgeted, Scope-Aware Search for Coding Agents},
   author = {Izotz Cristobal Mota},
   year   = {2026},
+  doi    = {10.5281/zenodo.24691485},
   url    = {https://github.com/Kasempiternal/tokgrep}
 }
 ```

@@ -7,8 +7,8 @@ Everything needed to publish as an independent individual author (`Izotz Cristob
 ---
 
 ## Step 0: Create a Free ORCID iD (1 minute, used by all three platforms)
-1. Go to `https://orcid.org/register` and create a free ORCID iD with your personal email (`izotz.c.m@hotmail.com`).
-2. Add your GitHub profile (`https://github.com/Kasempiternal`) under **Websites & social links**.
+1. ORCID iD: `https://orcid.org/0009-0002-6136-138X` (`izotz.c.m@hotmail.com`).
+2. Linked GitHub profile (`https://github.com/Kasempiternal`) under **Websites & social links**.
 
 ---
 
@@ -16,12 +16,13 @@ Everything needed to publish as an independent individual author (`Izotz Cristob
 
 - **Title:**
   `tokgrep: Token-Budgeted, Scope-Aware Search as an Agent-Computer Interface for Coding Agents`
-- **Author:** `Izotz Cristobal Mota` (Affiliation: `Independent Researcher`)
+- **Author:** `Izotz Cristobal Mota` (ORCID: `0009-0002-6136-138X`, Affiliation: `Independent Researcher`)
 - **Primary Category / Subject:** `Computer Science — Software Engineering (cs.SE)`
 - **Secondary / Cross-list:** `Computer Science — Artificial Intelligence (cs.AI)`
 - **Keywords:** `coding agents, Agent-Computer Interface, code search, token budgeting, Model Context Protocol, LLM efficiency`
 - **License:** `CC BY 4.0` (standard for preprints) or `arXiv.org perpetual, non-exclusive license`
 - **Code URL:** `https://github.com/Kasempiternal/tokgrep`
+- **DOI:** `10.5281/zenodo.24691485` (`https://doi.org/10.5281/zenodo.24691485`)
 - **Abstract:**
   > Code search is the most frequent action performed by autonomous coding agents, yet agents overwhelmingly rely on 50-year-old POSIX utilities (grep, find) or human-oriented matchers (ripgrep) designed for interactive terminal scrolling rather than bounded autoregressive context windows. In an empirical audit of 3,295 real production coding-agent sessions spanning Claude Code, Codex, and Gemini-based harnesses (315,624 tool calls, 705.6 MB / ~176.4M tokens of tool output), search accounts for 38.1% of all tool invocations and 34.9% of output volume (~61.5M tokens). Unbudgeted searches exhibit four systematic Agent-Computer Interface (ACI) pathologies: 20.0%–24.6% hit hard harness truncation ceilings, 87.9% of cross-harness shell searches require ad-hoc manual truncation pipes, 89.1% of zero-hit queries trigger immediate retry turns due to dialect or casing mismatches, and emitted search tokens are re-read across an empirical mean of 38.5 remaining turns per context epoch. We present tokgrep, a zero-dependency (CGO_ENABLED=0 Go), zero-index search CLI and persistent stdio Model Context Protocol (MCP) server engineered for coding agents. Across a 53-query historical replay, tokgrep cuts emitted output by 98.1% (52.0x smaller) with 0% truncation and recovers 16/53 broken BSD grep queries. In controlled cross-repository benchmarks, tokgrep MCP runs 4.6x–55.9x faster than grep --exclude-dir and 3.5x faster than 5-query rg batches while compressing large-file outlines by 98.5%. In live multi-agent code-review deployment, tokgrep reduces uncached fresh input tokens by 48.4%, total context tokens by 24.0%, agent steps by 37.6%, and truncation events by 84.9%.
 
@@ -59,11 +60,11 @@ I am an independent software engineer submitting a concise empirical and systems
 
 Because I am submitting as an independent author, arXiv requires a one-time cs.SE endorsement. If you have a moment to skim the PDF and open-source repo, I would greatly appreciate your endorsement:
 
-- Preprint PDF: [Zenodo / GitHub PDF link]
+- Preprint PDF (Zenodo DOI): https://doi.org/10.5281/zenodo.24691485
 - Open-source repo (MIT): https://github.com/Kasempiternal/tokgrep
 - arXiv endorsement link: [paste https://arxiv.org/auth/endorse?x=... here]
 
 Thank you for your time,
 Izotz Cristobal Mota
-ORCID: [your ORCID URL]
+ORCID: https://orcid.org/0009-0002-6136-138X
 ```
