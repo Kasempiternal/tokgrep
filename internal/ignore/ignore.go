@@ -196,7 +196,7 @@ func (m *Matcher) loadGitignore(path, prefix string) {
 			r.anchored = true
 			line = strings.TrimPrefix(line, "/")
 		}
-		if !strings.Contains(line, "/") {
+		if !r.anchored && !strings.Contains(line, "/") {
 			r.baseOnly = true
 		}
 		r.pattern = line
