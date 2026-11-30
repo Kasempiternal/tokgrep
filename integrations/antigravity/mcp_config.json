@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "tokgrep": {
+      "command": "tokgrep",
+      "args": ["mcp"],
+      "disabled": false
+    }
+  }
+}

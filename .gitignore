@@ -1,5 +1,17 @@
-/agrep
-*.test
-*.prof
-*.out
+/tokgrep
+/dist/
+*.exe
 .DS_Store
+__pycache__/
+*.pyc
+coverage.out
+
+# LaTeX intermediate artifacts (keep main.tex, main.bbl, references.bib, tokgrep-preprint.pdf, arxiv-submission.tar.gz)
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.blg
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+paper/*.toc
