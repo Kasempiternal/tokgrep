@@ -95,7 +95,7 @@ func handle(req rpcRequest) *rpcResponse {
 					"tools": map[string]any{},
 				},
 				"serverInfo": map[string]any{
-					"name":    "tokgrep",
+					"name":    binPrefix(),
 					"version": "1.1.0",
 				},
 			},
@@ -234,9 +234,27 @@ func strSliceArg(m map[string]any, keys ...string) []string {
 	return out
 }
 
+func binPrefix() string {
+	base := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	if strings.HasSuffix(base, "grep") && len(base) <= 16 {
+		return base
+	}
+	return "tokgrep"
+}
+
+func normalizeToolOp(name string) string {
+	for _, p := range []string{"tokgrep_", binPrefix() + "_"} {
+		if strings.HasPrefix(name, p) {
+			return name[len(p):]
+		}
+	}
+	return ""
+}
+
 func callTool(name string, args map[string]any) (string, bool) {
-	switch name {
-	case "tokgrep_search", "tokgrep_scope", "tokgrep_batch":
+	op := normalizeToolOp(name)
+	switch op {
+	case "search", "scope", "batch":
 		if err := validateAllowedKeys(
 			name,
 			args,
@@ -262,7 +280,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 			return "error: " + err.Error(), true
 		}
 		mode := engine.ModeCompact
-		if name == "tokgrep_scope" {
+		if op == "scope" {
 			mode = engine.ModeScope
 		} else if ms := strArg(args, "mode"); ms != "" {
 			switch engine.Mode(ms) {
@@ -320,7 +338,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 		}
 		telemetry.Record(telemetry.Event{
 			RepoID:        telemetry.AnonymizePath(res.Root),
-			Command:       "mcp:" + name,
+			Command:       "mcp:tokgrep_" + op,
 			Mode:          string(opts.Mode),
 			QueryCount:    len(opts.Patterns),
 			BudgetTokens:  opts.BudgetTokens,
@@ -335,7 +353,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 		})
 		return out, false
 
-	case "tokgrep_outline":
+	case "outline":
 		if err := validateAllowedKeys(name, args, "path", "file", "budget_tokens"); err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -370,7 +388,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 		})
 		return out, false
 
-	case "tokgrep_map":
+	case "map":
 		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "budget_tokens", "exts", "globs", "allow_root"); err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -408,7 +426,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 		})
 		return out, false
 
-	case "tokgrep_mac":
+	case "mac":
 		if err := validateAllowedKeys(name, args, "query", "pattern", "pat", "in_dir", "dir", "path", "directory", "name_only", "recent", "kind", "limit", "budget_tokens"); err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -462,9 +480,10 @@ func callTool(name string, args map[string]any) (string, bool) {
 }
 
 func toolSchemas() []map[string]any {
+	pfx := binPrefix() + "_"
 	return []map[string]any{
 		{
-			"name":        "tokgrep_search",
+			"name":        pfx + "search",
 			"description": "Token-budgeted, relevance-ranked, symbol-tagged code search with auto-fallback on zero hits and zero silent truncation. Prefer over raw grep/rg.",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -489,7 +508,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "tokgrep_scope",
+			"name":        pfx + "scope",
 			"description": "Search code and return the exact enclosing function, class, struct, or Markdown section around each match in one turn (eliminates follow-up Read calls).",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -504,7 +523,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "tokgrep_batch",
+			"name":        pfx + "batch",
 			"description": "Run multiple search patterns in a single parallel disk pass with shared token budget (replaces multi-turn grep chains).",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -519,7 +538,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "tokgrep_outline",
+			"name":        pfx + "outline",
 			"description": "Extract structural skeleton (classes, structs, functions, methods, headings) with exact Lstart-Lend ranges without reading the whole file.",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -531,7 +550,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "tokgrep_map",
+			"name":        pfx + "map",
 			"description": "Token-budgeted repository map showing files, line counts, git-dirty flags, and top symbols (replaces find/tree/ls).",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -543,7 +562,7 @@ func toolSchemas() []map[string]any {
 			},
 		},
 		{
-			"name":        "tokgrep_mac",
+			"name":        pfx + "mac",
 			"description": "Instant macOS Spotlight search across local disk by query, filename, kind (code/pdf/image/doc/app/dir), or recency (e.g. 10m, 2h, 7d).",
 			"inputSchema": map[string]any{
 				"type": "object",

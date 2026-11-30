@@ -158,7 +158,7 @@ In $\mathcal{D}_2$, local raw bash searches occur with a mean of \textbf{$\bar{R
 \section{System Architecture}
 \label{sec:arch}
 
-\toolname\ is implemented in 4,126 lines of zero-dependency Go (\texttt{CGO\_ENABLED=0}) across seven internal packages (\texttt{ignore}, \texttt{lang}, \texttt{engine}, \texttt{budget}, \texttt{mcp}, \texttt{macos}, \texttt{telemetry}), producing static binaries for Linux, macOS, and Windows.
+\toolname\ is implemented in 4,145 lines of zero-dependency Go (\texttt{CGO\_ENABLED=0}) across seven internal packages (\texttt{ignore}, \texttt{lang}, \texttt{engine}, \texttt{budget}, \texttt{mcp}, \texttt{macos}, \texttt{telemetry}), producing static binaries for Linux, macOS, and Windows.
 
 \subsection{Noise-Aware Traversal and Fail-Closed Safety}
 \toolname\ combines \texttt{.gitignore} pruning with agent-specific exclusions (\texttt{.git}, \texttt{node\_modules}, \texttt{.build}, \texttt{DerivedData}, \texttt{.venv}, lockfiles, minified bundles, and macOS FileProvider \texttt{CloudStorage} mounts that hang directory walks in kernel uninterruptible sleep). The persistent MCP server additionally enforces a $<1$\,ms fail-closed guard refusing accidental filesystem root (\texttt{/}) walks unless \texttt{allow\_root=true} is explicitly passed.

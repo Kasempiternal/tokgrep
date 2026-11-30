@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -40,5 +41,32 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 		t.Fatalf("expected exit error for unknown -z flag")
 	} else if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 {
 		t.Fatalf("expected exit code 2, got %v", err)
+	}
+
+	// Symlinked "*grep" binary name exposes matching MCP tool prefix while normalizing telemetry
+	aliasBin := filepath.Join(t.TempDir(), "altgrep")
+	if err := os.Symlink(bin, aliasBin); err != nil {
+		t.Fatalf("symlink failed: %v", err)
+	}
+	telPath := filepath.Join(t.TempDir(), "telemetry.jsonl")
+	mcpCmd := exec.Command(aliasBin, "mcp")
+	mcpCmd.Env = append(mcpCmd.Environ(), "TOKGREP_TELEMETRY_PATH="+telPath)
+	mcpCmd.Stdin = strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" +
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"altgrep_search","arguments":{"pattern":"ServeStdio","path":"` + repoRoot + `"}}}` + "\n",
+	)
+	mcpOut, err := mcpCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("altgrep mcp failed: %v\n%s", err, string(mcpOut))
+	}
+	if !strings.Contains(string(mcpOut), `"altgrep_search"`) || !strings.Contains(string(mcpOut), `"isError":false`) {
+		t.Fatalf("unexpected altgrep mcp output:\n%s", string(mcpOut))
+	}
+	telRaw, err := os.ReadFile(telPath)
+	if err != nil {
+		t.Fatalf("expected telemetry file: %v", err)
+	}
+	if !strings.Contains(string(telRaw), `"cmd":"mcp:tokgrep_search"`) || !strings.Contains(string(telRaw), `"repo_id":`) {
+		t.Fatalf("expected normalized mcp:tokgrep_search telemetry, got:\n%s", string(telRaw))
 	}
 }
