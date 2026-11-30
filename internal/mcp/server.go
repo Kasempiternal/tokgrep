@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kasempiternal/tokgrep/internal/budget"
 	"github.com/kasempiternal/tokgrep/internal/engine"
@@ -271,7 +272,11 @@ func callTool(name string, args map[string]any) (string, bool) {
 				return fmt.Sprintf("error: invalid mode %q (valid: compact, scope, files, count)", ms), true
 			}
 		}
-		budgetTok, err := positiveIntArg(args, "budget_tokens", 1400)
+		defaultBudget := 1200
+		if mode == engine.ModeScope {
+			defaultBudget = 2000
+		}
+		budgetTok, err := positiveIntArg(args, "budget_tokens", defaultBudget)
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -309,14 +314,24 @@ func callTool(name string, args map[string]any) (string, bool) {
 			return "error: " + err.Error(), true
 		}
 		out := budget.FormatResult(res, opts)
+		fbStage := ""
+		if res.Fallback != nil {
+			fbStage = res.Fallback.Stage
+		}
 		telemetry.Record(telemetry.Event{
-			Command:      "mcp:" + name,
-			Mode:         string(opts.Mode),
-			RawGrepBytes: res.RawGrepBytes,
-			EmittedBytes: len(out),
-			ElapsedMs:    res.ElapsedMs,
-			FilesMatched: res.FilesMatched,
-			UsedFallback: res.Fallback != nil,
+			RepoID:        telemetry.AnonymizePath(res.Root),
+			Command:       "mcp:" + name,
+			Mode:          string(opts.Mode),
+			QueryCount:    len(opts.Patterns),
+			BudgetTokens:  opts.BudgetTokens,
+			FilesScanned:  res.FilesScanned,
+			FilesMatched:  res.FilesMatched,
+			TotalMatches:  res.TotalMatches,
+			RawGrepBytes:  res.RawGrepBytes,
+			EmittedBytes:  len(out),
+			ElapsedMs:     res.ElapsedMs,
+			UsedFallback:  res.Fallback != nil,
+			FallbackStage: fbStage,
 		})
 		return out, false
 
@@ -332,6 +347,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
+		t0 := time.Now()
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return "error: " + err.Error(), true
@@ -339,12 +355,18 @@ func callTool(name string, args map[string]any) (string, bool) {
 		lines := strings.Split(string(data), "\n")
 		syms := lang.ExtractSymbols(path, lines)
 		out := budget.FormatOutline(path, lines, syms, budgetTok)
+		elapsed := float64(time.Since(t0).Microseconds()) / 1000.0
 		telemetry.Record(telemetry.Event{
+			RepoID:       telemetry.AnonymizePath(filepath.Dir(path)),
 			Command:      "mcp:tokgrep_outline",
 			Mode:         "outline",
+			BudgetTokens: budgetTok,
+			FilesScanned: 1,
+			FilesMatched: 1,
+			TotalMatches: len(syms),
 			RawGrepBytes: len(data),
 			EmittedBytes: len(out),
-			FilesMatched: 1,
+			ElapsedMs:    elapsed,
 		})
 		return out, false
 
@@ -368,7 +390,23 @@ func callTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		return budget.FormatRepoMap(abs, entries, ms, budgetTok), false
+		out := budget.FormatRepoMap(abs, entries, ms, budgetTok)
+		rawMapBytes := 0
+		for _, e := range entries {
+			rawMapBytes += len(e.RelPath) + 1
+		}
+		telemetry.Record(telemetry.Event{
+			RepoID:       telemetry.AnonymizePath(abs),
+			Command:      "mcp:tokgrep_map",
+			Mode:         "map",
+			BudgetTokens: budgetTok,
+			FilesScanned: len(entries),
+			FilesMatched: len(entries),
+			RawGrepBytes: rawMapBytes,
+			EmittedBytes: len(out),
+			ElapsedMs:    ms,
+		})
+		return out, false
 
 	case "tokgrep_mac":
 		if err := validateAllowedKeys(name, args, "query", "pattern", "pat", "in_dir", "dir", "path", "directory", "name_only", "recent", "kind", "limit", "budget_tokens"); err != nil {
@@ -382,9 +420,11 @@ func callTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		out, _, _, err := macos.Search(macos.SpotlightOptions{
-			Query:        strArg(args, "query", "pattern", "pat"),
-			InDir:        expandUserPath(strArg(args, "in_dir", "dir", "path", "directory")),
+		inDir := expandUserPath(strArg(args, "in_dir", "dir", "path", "directory"))
+		qStr := strArg(args, "query", "pattern", "pat")
+		out, hits, ms, err := macos.Search(macos.SpotlightOptions{
+			Query:        qStr,
+			InDir:        inDir,
 			NameOnly:     boolArg(args, "name_only"),
 			Recent:       strArg(args, "recent"),
 			Kind:         strArg(args, "kind"),
@@ -394,6 +434,26 @@ func callTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
+		rawMacBytes := 0
+		for _, h := range hits {
+			rawMacBytes += len(h.Path) + 1
+		}
+		qCount := 0
+		if qStr != "" {
+			qCount = 1
+		}
+		telemetry.Record(telemetry.Event{
+			RepoID:       telemetry.AnonymizePath(inDir),
+			Command:      "mcp:tokgrep_mac",
+			Mode:         "spotlight",
+			QueryCount:   qCount,
+			BudgetTokens: budgetTok,
+			FilesMatched: len(hits),
+			TotalMatches: len(hits),
+			RawGrepBytes: rawMacBytes,
+			EmittedBytes: len(out),
+			ElapsedMs:    ms,
+		})
 		return out, false
 
 	default:
@@ -413,7 +473,7 @@ func toolSchemas() []map[string]any {
 					"patterns":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional multiple patterns in one pass."},
 					"path":            map[string]any{"type": "string", "description": "Directory or file path (default '.')."},
 					"mode":            map[string]any{"type": "string", "enum": []string{"compact", "scope", "files", "count"}},
-					"budget_tokens":   map[string]any{"type": "integer", "description": "Max output token budget (default 1400)."},
+					"budget_tokens":   map[string]any{"type": "integer", "description": "Target output token budget (default 1200; 2000 for scope)."},
 					"max_line_len":    map[string]any{"type": "integer", "description": "Max chars per line before centered match window (default 180)."},
 					"max_scope_lines": map[string]any{"type": "integer", "description": "Max lines per scope block before smart elision (default 55)."},
 					"globs":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},

@@ -551,12 +551,8 @@ func scoreFile(relPath string, dirty bool, matches []Match, includeTests bool) i
 		if m.WholeWord {
 			wholeWordCount++
 		}
-		if m.IsDef {
-			if m.WholeWord || (m.Enclosing != nil && strings.Contains(strings.ToLower(m.Enclosing.Name), strings.ToLower(m.Text[m.Col:min(m.MatchEnd, len(m.Text))]))) {
-				if m.WholeWord {
-					defWordCount++
-				}
-			}
+		if m.IsDef && m.WholeWord {
+			defWordCount++
 		}
 	}
 	if defWordCount > 0 {

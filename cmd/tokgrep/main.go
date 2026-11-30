@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kasempiternal/tokgrep/internal/budget"
 	"github.com/kasempiternal/tokgrep/internal/engine"
@@ -383,14 +384,24 @@ func runSearch(rawArgs []string) {
 	out := budget.FormatResult(res, opts)
 	fmt.Print(out)
 
+	fbStage := ""
+	if res.Fallback != nil {
+		fbStage = res.Fallback.Stage
+	}
 	telemetry.Record(telemetry.Event{
-		Command:      "cli:search",
-		Mode:         string(opts.Mode),
-		RawGrepBytes: res.RawGrepBytes,
-		EmittedBytes: len(out),
-		ElapsedMs:    res.ElapsedMs,
-		FilesMatched: res.FilesMatched,
-		UsedFallback: res.Fallback != nil,
+		RepoID:        telemetry.AnonymizePath(res.Root),
+		Command:       "cli:search",
+		Mode:          string(opts.Mode),
+		QueryCount:    len(opts.Patterns),
+		BudgetTokens:  opts.BudgetTokens,
+		FilesScanned:  res.FilesScanned,
+		FilesMatched:  res.FilesMatched,
+		TotalMatches:  res.TotalMatches,
+		RawGrepBytes:  res.RawGrepBytes,
+		EmittedBytes:  len(out),
+		ElapsedMs:     res.ElapsedMs,
+		UsedFallback:  res.Fallback != nil,
+		FallbackStage: fbStage,
 	})
 
 	if res.FilesMatched == 0 && res.Fallback == nil {
@@ -435,6 +446,7 @@ func runOutline(args []string) {
 		perFileBudget = 200
 	}
 	for _, p := range paths {
+		t0 := time.Now()
 		data, err := os.ReadFile(p)
 		if err != nil {
 			fail(err.Error())
@@ -442,13 +454,19 @@ func runOutline(args []string) {
 		lines := strings.Split(string(data), "\n")
 		syms := lang.ExtractSymbols(p, lines)
 		out := budget.FormatOutline(p, lines, syms, perFileBudget)
+		elapsed := float64(time.Since(t0).Microseconds()) / 1000.0
 		fmt.Print(out)
 		telemetry.Record(telemetry.Event{
+			RepoID:       telemetry.AnonymizePath(filepath.Dir(p)),
 			Command:      "cli:outline",
 			Mode:         "outline",
+			BudgetTokens: perFileBudget,
+			FilesScanned: 1,
+			FilesMatched: 1,
+			TotalMatches: len(syms),
 			RawGrepBytes: len(data),
 			EmittedBytes: len(out),
-			FilesMatched: 1,
+			ElapsedMs:    elapsed,
 		})
 	}
 }
@@ -496,7 +514,23 @@ func runMap(args []string) {
 	if err != nil {
 		fail(err.Error())
 	}
-	fmt.Print(budget.FormatRepoMap(abs, entries, ms, opts.BudgetTokens))
+	out := budget.FormatRepoMap(abs, entries, ms, opts.BudgetTokens)
+	fmt.Print(out)
+	rawMapBytes := 0
+	for _, e := range entries {
+		rawMapBytes += len(e.RelPath) + 1
+	}
+	telemetry.Record(telemetry.Event{
+		RepoID:       telemetry.AnonymizePath(abs),
+		Command:      "cli:map",
+		Mode:         "map",
+		BudgetTokens: opts.BudgetTokens,
+		FilesScanned: len(entries),
+		FilesMatched: len(entries),
+		RawGrepBytes: rawMapBytes,
+		EmittedBytes: len(out),
+		ElapsedMs:    ms,
+	})
 }
 
 func runMac(args []string) {
@@ -541,14 +575,28 @@ func runMac(args []string) {
 	if len(positional) > 0 {
 		opts.Query = strings.Join(positional, " ")
 	}
-	out, _, ms, err := macos.Search(opts)
+	out, hits, ms, err := macos.Search(opts)
 	if err != nil {
 		fail(err.Error())
 	}
 	fmt.Print(out)
+	rawMacBytes := 0
+	for _, h := range hits {
+		rawMacBytes += len(h.Path) + 1
+	}
+	qCount := 0
+	if opts.Query != "" {
+		qCount = 1
+	}
 	telemetry.Record(telemetry.Event{
+		RepoID:       telemetry.AnonymizePath(opts.InDir),
 		Command:      "cli:mac",
 		Mode:         "spotlight",
+		QueryCount:   qCount,
+		BudgetTokens: opts.BudgetTokens,
+		FilesMatched: len(hits),
+		TotalMatches: len(hits),
+		RawGrepBytes: rawMacBytes,
 		EmittedBytes: len(out),
 		ElapsedMs:    ms,
 	})

@@ -13,6 +13,7 @@ import sys
 import time
 
 EXCLUDES = [".git", "dist", "node_modules", ".build", ".venv", "__pycache__"]
+BENCH_ENV = {**os.environ, "TOKGREP_NO_TELEMETRY": "1"}
 
 
 def est_tokens(text: str) -> int:
@@ -21,14 +22,14 @@ def est_tokens(text: str) -> int:
 
 def run_bench(cmds: list[list[str]], timeout: float = 5.0) -> dict:
     for c in cmds:
-        subprocess.run(c, capture_output=True, text=True, timeout=timeout)
+        subprocess.run(c, capture_output=True, text=True, timeout=timeout, env=BENCH_ENV)
     times = []
     last_out = ""
     for _ in range(5):
         t0 = time.perf_counter()
         chunks = []
         for c in cmds:
-            p = subprocess.run(c, capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run(c, capture_output=True, text=True, timeout=timeout, env=BENCH_ENV)
             chunks.append(p.stdout)
         times.append((time.perf_counter() - t0) * 1000.0)
         last_out = "\n".join(chunks)
@@ -49,6 +50,7 @@ class McpClient:
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
+            env=BENCH_ENV,
         )
         self._id = 0
         self._rpc("initialize", {

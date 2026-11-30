@@ -2,26 +2,62 @@ package telemetry
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
 	"time"
 )
 
+const HarnessTruncationBytes = 46080
+
 type Event struct {
 	Timestamp     string  `json:"ts"`
+	OS            string  `json:"os,omitempty"`
+	RepoID        string  `json:"repo_id,omitempty"`
 	Command       string  `json:"cmd"`
 	Mode          string  `json:"mode"`
+	QueryCount    int     `json:"query_count,omitempty"`
+	BudgetTokens  int     `json:"budget_tokens,omitempty"`
+	FilesScanned  int     `json:"files_scanned,omitempty"`
+	FilesMatched  int     `json:"files_matched"`
+	TotalMatches  int     `json:"total_matches,omitempty"`
 	RawGrepBytes  int     `json:"raw_bytes"`
 	EmittedBytes  int     `json:"emitted_bytes"`
 	SavedTokens   int     `json:"saved_tokens"`
+	CappedSaved   int     `json:"capped_saved_tokens,omitempty"`
 	ElapsedMs     float64 `json:"elapsed_ms"`
-	FilesMatched  int     `json:"files_matched"`
 	UsedFallback  bool    `json:"fallback,omitempty"`
+	FallbackStage string  `json:"fallback_stage,omitempty"`
+}
+
+var writeMu sync.Mutex
+
+// AnonymizePath hashes a directory/file path into an 8-hex-char identifier so
+// multi-repo telemetry can be stratified without leaking local filesystem paths.
+func AnonymizePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		abs = filepath.Clean(trimmed)
+	}
+	sum := sha256.Sum256([]byte(abs))
+	return hex.EncodeToString(sum[:4])
 }
 
 func logPath() string {
+	if custom := strings.TrimSpace(os.Getenv("TOKGREP_TELEMETRY_PATH")); custom != "" {
+		return custom
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
@@ -37,23 +73,53 @@ func Record(ev Event) {
 	if p == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(p), 0755)
 	if ev.Timestamp == "" {
 		ev.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	}
+	if ev.OS == "" {
+		ev.OS = runtime.GOOS
+	}
+	if ev.FallbackStage != "" {
+		ev.UsedFallback = true
 	}
 	if ev.RawGrepBytes > ev.EmittedBytes {
 		ev.SavedTokens = (ev.RawGrepBytes - ev.EmittedBytes) / 4
 	}
+	cappedRaw := min(ev.RawGrepBytes, HarnessTruncationBytes)
+	if cappedRaw > ev.EmittedBytes {
+		ev.CappedSaved = (cappedRaw - ev.EmittedBytes) / 4
+	}
+
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return
 	}
+
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	_ = os.MkdirAll(filepath.Dir(p), 0755)
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		return
 	}
 	defer f.Close()
 	_, _ = f.Write(append(b, '\n'))
+}
+
+func percentileInt(sorted []int, pct float64) int {
+	if len(sorted) == 0 {
+		return 0
+	}
+	idx := int(float64(len(sorted)-1) * pct)
+	return sorted[idx]
+}
+
+func percentileFloat(sorted []float64, pct float64) float64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	idx := int(float64(len(sorted)-1) * pct)
+	return sorted[idx]
 }
 
 func Summary() string {
@@ -64,9 +130,11 @@ func Summary() string {
 	}
 	defer f.Close()
 
-	var count, fallbacks int
-	var totalRaw, totalEmitted, totalSavedTok int64
+	var count, fallbacks, rawTruncAvoided, emittedTrunc int
+	var totalRaw, totalCappedRaw, totalEmitted, totalSavedTok, totalCappedSavedTok int64
 	var totalMs float64
+	var rawSizes, emitSizes []int
+	var latencies []float64
 
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -76,25 +144,61 @@ func Summary() string {
 		}
 		count++
 		totalRaw += int64(ev.RawGrepBytes)
+		capped := min(ev.RawGrepBytes, HarnessTruncationBytes)
+		totalCappedRaw += int64(capped)
 		totalEmitted += int64(ev.EmittedBytes)
 		totalSavedTok += int64(ev.SavedTokens)
-		totalMs += ev.ElapsedMs
-		if ev.UsedFallback {
+		if ev.CappedSaved > 0 {
+			totalCappedSavedTok += int64(ev.CappedSaved)
+		} else if capped > ev.EmittedBytes {
+			totalCappedSavedTok += int64(capped-ev.EmittedBytes) / 4
+		}
+		if ev.RawGrepBytes > HarnessTruncationBytes {
+			rawTruncAvoided++
+		}
+		if ev.EmittedBytes > HarnessTruncationBytes {
+			emittedTrunc++
+		}
+		rawSizes = append(rawSizes, ev.RawGrepBytes)
+		emitSizes = append(emitSizes, ev.EmittedBytes)
+		if ev.ElapsedMs > 0 {
+			totalMs += ev.ElapsedMs
+			latencies = append(latencies, ev.ElapsedMs)
+		}
+		if ev.UsedFallback || ev.FallbackStage != "" {
 			fallbacks++
 		}
 	}
 	if count == 0 {
 		return "No tokgrep telemetry events yet.\n"
 	}
-	pct := 0.0
-	if totalRaw > 0 {
-		pct = 100.0 * float64(totalRaw-totalEmitted) / float64(totalRaw)
+
+	sort.Ints(rawSizes)
+	sort.Ints(emitSizes)
+	sort.Float64s(latencies)
+
+	avgMs := 0.0
+	if len(latencies) > 0 {
+		avgMs = totalMs / float64(len(latencies))
 	}
+	cappedPct := 0.0
+	if totalCappedRaw > 0 && totalCappedRaw > totalEmitted {
+		cappedPct = 100.0 * float64(totalCappedRaw-totalEmitted) / float64(totalCappedRaw)
+	}
+
 	return fmt.Sprintf(
-		"# tokgrep telemetry (%d calls, avg %.1fms)\n  raw grep equiv: %.1f KB (~%d tok)\n  tokgrep emitted:  %.1f KB (~%d tok)\n  tokens saved:   ~%d tok (%.1f%% reduction)\n  zero-hit saves: %d fallback recoveries\n",
-		count, totalMs/float64(count),
-		float64(totalRaw)/1024, totalRaw/4,
-		float64(totalEmitted)/1024, totalEmitted/4,
-		totalSavedTok, pct, fallbacks,
+		"# tokgrep telemetry (%d calls, p50 %.1fms / avg %.1fms)\n"+
+			"  median / p90 size:   raw %d B / %d B -> emitted %d B / %d B\n"+
+			"  capped (<=46KB) eq:  %.1f KB -> %.1f KB emitted (~%d prompt tok saved, %.1f%%)\n"+
+			"  untruncated raw eq:  %.1f KB (~%d tok)\n"+
+			"  >46KB truncations:   %d raw avoided -> %d emitted\n"+
+			"  zero-hit recoveries: %d fallback saves\n",
+		count, percentileFloat(latencies, 0.50), avgMs,
+		percentileInt(rawSizes, 0.50), percentileInt(rawSizes, 0.90),
+		percentileInt(emitSizes, 0.50), percentileInt(emitSizes, 0.90),
+		float64(totalCappedRaw)/1024, float64(totalEmitted)/1024, totalCappedSavedTok, cappedPct,
+		float64(totalRaw)/1024, totalSavedTok,
+		rawTruncAvoided, emittedTrunc,
+		fallbacks,
 	)
 }
