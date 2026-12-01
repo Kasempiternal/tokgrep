@@ -43,6 +43,19 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 		t.Fatalf("expected exit code 2, got %v", err)
 	}
 
+	verOut, err := exec.Command(bin, "-v").CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(verOut), "tokgrep 1.2.") {
+		t.Fatalf("expected version from bare -v, got err=%v out=%q", err, string(verOut))
+	}
+	invFile := filepath.Join(t.TempDir(), "sample.txt")
+	_ = os.WriteFile(invFile, []byte("alpha\nbeta\n"), 0644)
+	invCmd := exec.Command(bin, "-v", "alpha", invFile)
+	invCmd.Env = append(invCmd.Environ(), "TOKGREP_NO_TELEMETRY=1")
+	invOut, err := invCmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(invOut), "beta") || strings.Contains(string(invOut), "alpha") {
+		t.Fatalf("expected -v pattern file to invert match, got err=%v out=%q", err, string(invOut))
+	}
+
 	// Symlinked "*grep" binary name exposes matching MCP tool prefix while normalizing telemetry
 	aliasBin := filepath.Join(t.TempDir(), "altgrep")
 	if err := os.Symlink(bin, aliasBin); err != nil {

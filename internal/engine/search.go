@@ -37,9 +37,11 @@ type Options struct {
 	WordRegexp    bool
 	CaseSensitive bool
 	IgnoreCase    bool
+	InvertMatch   bool
 	IncludeNoise  bool
 	IncludeHidden bool
 	IncludeTests  bool
+	AllowRoot     bool
 	Globs         []string
 	ExcludeGlobs  []string
 	ExtFilter     []string
@@ -351,6 +353,42 @@ type fileCandidate struct {
 	relPath string
 }
 
+// ValidateWalkRoots refuses accidental full-filesystem ("/") or bare "$HOME" directory walks unless allowRoot is true.
+func ValidateWalkRoots(roots []string, allowRoot bool) error {
+	if allowRoot {
+		return nil
+	}
+	if len(roots) == 0 {
+		roots = []string{"."}
+	}
+	home, _ := os.UserHomeDir()
+	cleanHome := ""
+	if home != "" {
+		cleanHome = filepath.Clean(home)
+	}
+	for _, r := range roots {
+		target := r
+		if target == "" {
+			target = "."
+		}
+		abs, err := filepath.Abs(target)
+		if err != nil {
+			continue
+		}
+		clean := filepath.Clean(abs)
+		if fi, serr := os.Stat(clean); serr == nil && !fi.IsDir() {
+			continue
+		}
+		if clean == "/" {
+			return fmt.Errorf("refusing to walk filesystem root \"/\" (pass an explicit project directory in \"path\", or use tokgrep_mac for whole-disk Spotlight search)")
+		}
+		if cleanHome != "" && clean == cleanHome {
+			return fmt.Errorf("refusing to walk bare home directory %q (pass a project subdirectory, set allow_root/--allow-root, or use tokgrep_mac)", clean)
+		}
+	}
+	return nil
+}
+
 // walkParallel walks directory trees across multiple goroutines WITHOUT per-file lstat syscalls.
 func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanned *atomic.Int64) (string, error) {
 	if len(roots) == 0 {
@@ -499,13 +537,14 @@ func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanne
 						if !e.Type().IsRegular() {
 							continue
 						}
-						if activeIgn.ShouldSkipFileName(rel, base) {
-							continue
-						}
 						if !matchExts(base, opts.ExtFilter) {
 							continue
 						}
 						if len(opts.Globs) > 0 && !matchGlobs(rel, base, opts.Globs) {
+							continue
+						}
+						explicitMatch := len(opts.ExtFilter) > 0 || len(opts.Globs) > 0
+						if activeIgn.ShouldSkipFileNameWithExplicit(rel, base, explicitMatch) {
 							continue
 						}
 						if len(opts.ExcludeGlobs) > 0 && matchGlobs(rel, base, opts.ExcludeGlobs) {
@@ -659,6 +698,9 @@ func Search(opts Options) (*Result, error) {
 	if len(opts.Paths) == 0 {
 		opts.Paths = []string{"."}
 	}
+	if err := ValidateWalkRoots(opts.Paths, opts.AllowRoot); err != nil {
+		return nil, err
+	}
 	primaryRoot, _ := filepath.Abs(opts.Paths[0])
 
 	// Launch git dirty lookup IN PARALLEL so it adds 0ms to critical path
@@ -684,8 +726,12 @@ func Search(opts Options) (*Result, error) {
 	}
 	outCh := make(chan scanOut, 256)
 	maxBytes := int64(4 * 1024 * 1024)
-	if opts.IncludeNoise {
+	if opts.IncludeNoise || opts.IncludeHidden || len(opts.ExtFilter) > 0 || len(opts.Globs) > 0 {
 		maxBytes = 32 * 1024 * 1024
+	} else if len(opts.Paths) == 1 {
+		if fi, serr := os.Stat(primaryRoot); serr == nil && !fi.IsDir() {
+			maxBytes = 32 * 1024 * 1024
+		}
 	}
 
 	var scanWG sync.WaitGroup
@@ -695,7 +741,7 @@ func Search(opts Options) (*Result, error) {
 			defer scanWG.Done()
 			buf := make([]byte, 0, 64*1024)
 			for fc := range candCh {
-				if !opts.NoFallback && len(opts.Patterns) == 1 {
+				if !opts.NoFallback && !opts.InvertMatch && len(opts.Patterns) == 1 {
 					candMu.Lock()
 					if len(allCandidates) < 25000 {
 						allCandidates = append(allCandidates, fc)
@@ -708,27 +754,52 @@ func Search(opts Options) (*Result, error) {
 				if !ok || len(data) == 0 {
 					continue
 				}
-				if !fastPrefilter(data, queries) {
+				if !opts.InvertMatch && !fastPrefilter(data, queries) {
 					continue
 				}
 
 				lines := strings.Split(string(data), "\n")
+				scanLines := lines
+				if len(scanLines) > 0 && scanLines[len(scanLines)-1] == "" && data[len(data)-1] == '\n' {
+					scanLines = scanLines[:len(scanLines)-1]
+				}
 				var matches []Match
 				rawBytes := 0
-				for idx, line := range lines {
-					for qi, q := range queries {
-						loc := q.re.FindStringIndex(line)
-						if loc != nil {
+				if opts.InvertMatch {
+					for idx, line := range scanLines {
+						hitAny := false
+						for _, q := range queries {
+							if q.re.FindStringIndex(line) != nil {
+								hitAny = true
+								break
+							}
+						}
+						if !hitAny {
 							matches = append(matches, Match{
-								LineNum:    idx + 1,
-								Col:        loc[0],
-								MatchEnd:   loc[1],
-								Text:       line,
-								WholeWord:  isWholeWord(line, loc[0], loc[1]),
-								QueryIndex: qi,
+								LineNum:  idx + 1,
+								Col:      0,
+								MatchEnd: min(len(line), 16),
+								Text:     line,
 							})
 							rawBytes += len(fc.relPath) + 7 + len(line)
-							break
+						}
+					}
+				} else {
+					for idx, line := range scanLines {
+						for qi, q := range queries {
+							loc := q.re.FindStringIndex(line)
+							if loc != nil {
+								matches = append(matches, Match{
+									LineNum:    idx + 1,
+									Col:        loc[0],
+									MatchEnd:   loc[1],
+									Text:       line,
+									WholeWord:  isWholeWord(line, loc[0], loc[1]),
+									QueryIndex: qi,
+								})
+								rawBytes += len(fc.relPath) + 7 + len(line)
+								break
+							}
 						}
 					}
 				}
@@ -815,7 +886,7 @@ func Search(opts Options) (*Result, error) {
 		Files:        files,
 	}
 
-	if len(files) == 0 && !opts.NoFallback && len(opts.Patterns) == 1 && len(allCandidates) > 0 {
+	if len(files) == 0 && !opts.NoFallback && !opts.InvertMatch && len(opts.Patterns) == 1 && len(allCandidates) > 0 {
 		res.Fallback = runZeroHitFallback(opts.Patterns[0], allCandidates, dirtyFiles, opts)
 	}
 
@@ -1045,7 +1116,141 @@ func runZeroHitFallback(pattern string, candidates []fileCandidate, dirtyFiles m
 		}
 	}
 
+	if suggestions := fuzzySymbolSuggestions(pattern, candidates, dirtyFiles); len(suggestions) > 0 {
+		return &FallbackHint{
+			Stage:   "symbol_suggestion",
+			Query:   pattern,
+			Paths:   suggestions,
+			Message: fmt.Sprintf("0 hits for %q; closest symbol definitions", pattern),
+		}
+	}
+
 	return nil
+}
+
+func normalizeSymToken(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return b.String()
+}
+
+func boundedEditDistance(a, b string, maxDist int) int {
+	la, lb := len(a), len(b)
+	diff := la - lb
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > maxDist {
+		return maxDist + 1
+	}
+	prev := make([]int, lb+1)
+	curr := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		curr[0] = i
+		rowMin := curr[0]
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			curr[j] = min(prev[j]+1, min(curr[j-1]+1, prev[j-1]+cost))
+			if curr[j] < rowMin {
+				rowMin = curr[j]
+			}
+		}
+		if rowMin > maxDist {
+			return maxDist + 1
+		}
+		prev, curr = curr, prev
+	}
+	return prev[lb]
+}
+
+func fuzzySymbolSuggestions(pattern string, candidates []fileCandidate, dirtyFiles map[string]bool) []string {
+	qNorm := normalizeSymToken(pattern)
+	if len(qNorm) < 4 || len(qNorm) > 64 {
+		return nil
+	}
+	ordered := make([]fileCandidate, 0, min(len(candidates), 400))
+	for _, c := range candidates {
+		spec := lang.Detect(c.relPath)
+		if spec.Name == "text" || spec.Name == "config" || spec.Name == "markdown" || spec.Name == "yaml" {
+			continue
+		}
+		ordered = append(ordered, c)
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		di := dirtyFiles != nil && dirtyFiles[ordered[i].relPath]
+		dj := dirtyFiles != nil && dirtyFiles[ordered[j].relPath]
+		if di != dj {
+			return di
+		}
+		return ordered[i].relPath < ordered[j].relPath
+	})
+	if len(ordered) > 400 {
+		ordered = ordered[:400]
+	}
+
+	maxDist := min(3, max(2, len(qNorm)/4))
+	type symCand struct {
+		dist  int
+		entry string
+	}
+	var hits []symCand
+	seen := make(map[string]bool)
+	buf := make([]byte, 0, 64*1024)
+	for _, fc := range ordered {
+		var data []byte
+		var ok bool
+		data, buf, ok = readFileBounded(fc.absPath, 512*1024, buf)
+		if !ok || len(data) == 0 {
+			continue
+		}
+		syms := lang.ExtractSymbols(fc.relPath, strings.Split(string(data), "\n"))
+		for _, s := range syms {
+			sNorm := normalizeSymToken(s.Name)
+			if len(sNorm) < 3 {
+				continue
+			}
+			dist := maxDist + 1
+			if strings.Contains(sNorm, qNorm) || (len(sNorm) >= 5 && strings.Contains(qNorm, sNorm)) {
+				dist = 1
+			} else {
+				d := boundedEditDistance(qNorm, sNorm, maxDist)
+				if d <= maxDist && float64(d)/float64(max(len(qNorm), len(sNorm))) <= 0.34 {
+					dist = d
+				}
+			}
+			if dist <= maxDist {
+				entry := fmt.Sprintf("%s:L%d %s %s", fc.relPath, s.StartLine, s.Kind, s.Name)
+				if !seen[entry] {
+					seen[entry] = true
+					hits = append(hits, symCand{dist: dist, entry: entry})
+				}
+			}
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].dist != hits[j].dist {
+			return hits[i].dist < hits[j].dist
+		}
+		return hits[i].entry < hits[j].entry
+	})
+	if len(hits) > 5 {
+		hits = hits[:5]
+	}
+	out := make([]string, len(hits))
+	for i, h := range hits {
+		out[i] = h.entry
+	}
+	return out
 }
 
 type RepoMapEntry struct {
@@ -1058,6 +1263,9 @@ type RepoMapEntry struct {
 
 func BuildRepoMap(root string, opts Options) ([]RepoMapEntry, float64, error) {
 	start := time.Now()
+	if err := ValidateWalkRoots([]string{root}, opts.AllowRoot); err != nil {
+		return nil, 0, err
+	}
 	absRoot, _ := filepath.Abs(root)
 
 	var dirty map[string]bool

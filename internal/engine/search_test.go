@@ -317,3 +317,48 @@ func TestMultiRootDisambiguatesRelPath(t *testing.T) {
 		t.Fatalf("expected distinct RelPaths across multiple roots, got %+v", res.Files)
 	}
 }
+
+func TestV12LeanMicroInvertHiddenJsonlAndSymbolHints(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	_ = os.MkdirAll(filepath.Join(dir, ".logs"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, ".logs", "trace.jsonl"), []byte("{\"ev\":\"HiddenTraceHit\"}\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "src", "events.jsonl"), []byte("{\"ev\":\"ExplicitExtHit\"}\n"), 0644)
+
+	microRes, err := engine.Search(engine.Options{Patterns: []string{"revoke_session"}, Paths: []string{dir}, Mode: engine.ModeCompact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	microOut := budget.FormatResult(microRes, engine.Options{Mode: engine.ModeCompact})
+	if strings.HasPrefix(microOut, "# tokgrep") || strings.Contains(microOut, "[func revoke_session]") || !strings.HasPrefix(microOut, "src/service.py:L7★: def revoke_session") {
+		t.Fatalf("expected lean single-line micro output without duplicate symbol tag, got:\n%s", microOut)
+	}
+
+	defJsonl, _ := engine.Search(engine.Options{Patterns: []string{"HiddenTraceHit|ExplicitExtHit"}, Paths: []string{dir}})
+	if defJsonl.FilesMatched != 0 {
+		t.Fatalf("expected .jsonl skipped by default, got %d", defJsonl.FilesMatched)
+	}
+	hidRes, err := engine.Search(engine.Options{Patterns: []string{"HiddenTraceHit"}, Paths: []string{dir}, IncludeHidden: true})
+	if err != nil || hidRes.FilesMatched != 1 {
+		t.Fatalf("expected IncludeHidden to find .logs/trace.jsonl, got err=%v matched=%d", err, hidRes.FilesMatched)
+	}
+	extRes, err := engine.Search(engine.Options{Patterns: []string{"ExplicitExtHit"}, Paths: []string{dir}, ExtFilter: []string{"jsonl"}})
+	if err != nil || extRes.FilesMatched != 1 {
+		t.Fatalf("expected explicit ExtFilter jsonl to find src/events.jsonl, got err=%v matched=%d", err, extRes.FilesMatched)
+	}
+
+	invDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(invDir, "mixed.txt"), []byte("keep_one\ndrop_me\nkeep_two\n"), 0644)
+	_ = os.WriteFile(filepath.Join(invDir, "clean.txt"), []byte("only_keep\n"), 0644)
+	invRes, err := engine.Search(engine.Options{Patterns: []string{"drop_me"}, Paths: []string{invDir}, InvertMatch: true})
+	if err != nil || invRes.FilesMatched != 2 || invRes.TotalMatches != 3 {
+		t.Fatalf("expected 3 inverted matches across 2 files, got err=%v files=%d hits=%d", err, invRes.FilesMatched, invRes.TotalMatches)
+	}
+
+	typoRes, err := engine.Search(engine.Options{Patterns: []string{"RefreshSesion"}, Paths: []string{dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if typoRes.Fallback == nil || typoRes.Fallback.Stage != "symbol_suggestion" || !strings.Contains(strings.Join(typoRes.Fallback.Paths, "\n"), "RefreshSession") {
+		t.Fatalf("expected symbol_suggestion fallback for RefreshSesion, got %+v", typoRes.Fallback)
+	}
+}

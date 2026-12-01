@@ -96,7 +96,7 @@ func handle(req rpcRequest) *rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    binPrefix(),
-					"version": "1.1.0",
+					"version": "1.2.0",
 				},
 			},
 		}
@@ -162,9 +162,8 @@ func resolveSafeRepoPath(raw string, allowRoot bool) (string, error) {
 	if p == "" {
 		p = "."
 	}
-	abs, err := filepath.Abs(p)
-	if err == nil && filepath.Clean(abs) == "/" && !allowRoot {
-		return "", fmt.Errorf("refusing to walk filesystem root \"/\" (pass an explicit project directory in \"path\", or use tokgrep_mac for whole-disk Spotlight search)")
+	if err := engine.ValidateWalkRoots([]string{p}, allowRoot); err != nil {
+		return "", err
 	}
 	return p, nil
 }
@@ -263,7 +262,8 @@ func callTool(name string, args map[string]any) (string, bool) {
 			"path", "dir", "directory", "root",
 			"mode", "budget_tokens", "max_line_len", "max_scope_lines",
 			"globs", "exts", "symbols_only", "word_regexp", "context_lines",
-			"fixed", "ignore_case", "include_tests", "include_noise", "allow_root",
+			"fixed", "ignore_case", "case_sensitive", "invert", "invert_match",
+			"hidden", "include_hidden", "include_tests", "include_noise", "allow_root",
 		); err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -275,7 +275,8 @@ func callTool(name string, args map[string]any) (string, bool) {
 		if len(patterns) == 0 {
 			return "error: pattern (or patterns) is required", true
 		}
-		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root"), boolArg(args, "allow_root"))
+		allowRoot := boolArg(args, "allow_root")
+		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root"), allowRoot)
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -317,9 +318,13 @@ func callTool(name string, args map[string]any) (string, bool) {
 			FixedStrings:  boolArg(args, "fixed"),
 			WordRegexp:    boolArg(args, "word_regexp"),
 			IgnoreCase:    boolArg(args, "ignore_case"),
+			CaseSensitive: boolArg(args, "case_sensitive"),
+			InvertMatch:   boolArg(args, "invert") || boolArg(args, "invert_match"),
 			SymbolsOnly:   boolArg(args, "symbols_only"),
+			IncludeHidden: boolArg(args, "hidden") || boolArg(args, "include_hidden"),
 			IncludeNoise:  boolArg(args, "include_noise"),
 			IncludeTests:  boolArg(args, "include_tests"),
+			AllowRoot:     allowRoot,
 			Globs:         strSliceArg(args, "globs"),
 			ExtFilter:     strSliceArg(args, "exts"),
 			BudgetTokens:  budgetTok,
@@ -389,10 +394,11 @@ func callTool(name string, args map[string]any) (string, bool) {
 		return out, false
 
 	case "map":
-		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "budget_tokens", "exts", "globs", "allow_root"); err != nil {
+		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "budget_tokens", "exts", "globs", "hidden", "include_hidden", "include_noise", "allow_root"); err != nil {
 			return "error: " + err.Error(), true
 		}
-		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root"), boolArg(args, "allow_root"))
+		allowRoot := boolArg(args, "allow_root")
+		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root"), allowRoot)
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -402,8 +408,11 @@ func callTool(name string, args map[string]any) (string, bool) {
 		}
 		abs, _ := filepath.Abs(path)
 		entries, ms, err := engine.BuildRepoMap(path, engine.Options{
-			Globs:     strSliceArg(args, "globs"),
-			ExtFilter: strSliceArg(args, "exts"),
+			Globs:         strSliceArg(args, "globs"),
+			ExtFilter:     strSliceArg(args, "exts"),
+			IncludeHidden: boolArg(args, "hidden") || boolArg(args, "include_hidden"),
+			IncludeNoise:  boolArg(args, "include_noise"),
+			AllowRoot:     allowRoot,
 		})
 		if err != nil {
 			return "error: " + err.Error(), true
@@ -502,6 +511,8 @@ func toolSchemas() []map[string]any {
 					"context_lines":   map[string]any{"type": "integer", "description": "Optional context lines around matches."},
 					"fixed":           map[string]any{"type": "boolean"},
 					"ignore_case":     map[string]any{"type": "boolean"},
+					"invert":          map[string]any{"type": "boolean", "description": "Select non-matching lines (-v)."},
+					"hidden":          map[string]any{"type": "boolean", "description": "Include dotfiles/dotdirs and .jsonl/.log logs."},
 					"include_tests":   map[string]any{"type": "boolean"},
 					"include_noise":   map[string]any{"type": "boolean"},
 				},
@@ -517,7 +528,16 @@ func toolSchemas() []map[string]any {
 					"path":            map[string]any{"type": "string"},
 					"budget_tokens":   map[string]any{"type": "integer"},
 					"max_scope_lines": map[string]any{"type": "integer"},
+					"globs":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"exts":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"context_lines":   map[string]any{"type": "integer"},
+					"fixed":           map[string]any{"type": "boolean"},
+					"ignore_case":     map[string]any{"type": "boolean"},
+					"word_regexp":     map[string]any{"type": "boolean"},
+					"invert":          map[string]any{"type": "boolean"},
+					"hidden":          map[string]any{"type": "boolean"},
+					"include_tests":   map[string]any{"type": "boolean"},
+					"include_noise":   map[string]any{"type": "boolean"},
 				},
 				"required": []string{"pattern"},
 			},
@@ -532,7 +552,16 @@ func toolSchemas() []map[string]any {
 					"path":          map[string]any{"type": "string"},
 					"mode":          map[string]any{"type": "string", "enum": []string{"compact", "scope", "files"}},
 					"budget_tokens": map[string]any{"type": "integer"},
+					"globs":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"exts":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"context_lines": map[string]any{"type": "integer"},
+					"fixed":         map[string]any{"type": "boolean"},
+					"ignore_case":   map[string]any{"type": "boolean"},
+					"word_regexp":   map[string]any{"type": "boolean"},
+					"invert":        map[string]any{"type": "boolean"},
+					"hidden":        map[string]any{"type": "boolean"},
+					"include_tests": map[string]any{"type": "boolean"},
+					"include_noise": map[string]any{"type": "boolean"},
 				},
 				"required": []string{"patterns"},
 			},
@@ -557,7 +586,10 @@ func toolSchemas() []map[string]any {
 				"properties": map[string]any{
 					"path":          map[string]any{"type": "string"},
 					"budget_tokens": map[string]any{"type": "integer"},
+					"globs":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"exts":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"hidden":        map[string]any{"type": "boolean"},
+					"include_noise": map[string]any{"type": "boolean"},
 				},
 			},
 		},

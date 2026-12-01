@@ -43,6 +43,16 @@ var defaultIgnoredDirs = map[string]bool{
 	"xcuserdata":    true,
 	".xcresult":     true,
 	"CloudStorage":  true,
+	".Trash":        true,
+}
+
+var homeTopNoiseDirs = map[string]bool{
+	"Library":      true,
+	"Applications": true,
+	"Movies":       true,
+	"Music":        true,
+	"Pictures":     true,
+	"Public":       true,
 }
 
 var defaultNoiseFiles = map[string]bool{
@@ -134,13 +144,21 @@ type rule struct {
 type Matcher struct {
 	IncludeNoise  bool
 	IncludeHidden bool
+	isHomeRoot    bool
 	rules         []rule
 }
 
 func New(root string, includeNoise, includeHidden bool) *Matcher {
+	isHome := false
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if abs, aerr := filepath.Abs(root); aerr == nil && filepath.Clean(abs) == filepath.Clean(home) {
+			isHome = true
+		}
+	}
 	m := &Matcher{
 		IncludeNoise:  includeNoise,
 		IncludeHidden: includeHidden,
+		isHomeRoot:    isHome,
 	}
 	if !includeNoise {
 		m.loadGitignore(filepath.Join(root, ".gitignore"), "")
@@ -159,6 +177,7 @@ func (m *Matcher) ExtendWithDir(dirAbs, dirRel string, hasGitignore, hasTokgrepi
 	child := &Matcher{
 		IncludeNoise:  m.IncludeNoise,
 		IncludeHidden: m.IncludeHidden,
+		isHomeRoot:    m.isHomeRoot,
 		rules:         cp,
 	}
 	prefix := filepath.ToSlash(dirRel)
@@ -211,6 +230,9 @@ func (m *Matcher) ShouldSkipDir(relPath, base string) bool {
 	if !m.IncludeNoise && defaultIgnoredDirs[base] {
 		return true
 	}
+	if !m.IncludeNoise && m.isHomeRoot && !strings.Contains(relPath, "/") && homeTopNoiseDirs[base] {
+		return true
+	}
 	if !m.IncludeHidden && strings.HasPrefix(base, ".") && base != "." && base != ".." {
 		return true
 	}
@@ -222,10 +244,15 @@ func (m *Matcher) ShouldSkipDir(relPath, base string) bool {
 
 // ShouldSkipFileName checks name/extension/gitignore WITHOUT requiring an lstat syscall.
 func (m *Matcher) ShouldSkipFileName(relPath, base string) bool {
+	return m.ShouldSkipFileNameWithExplicit(relPath, base, false)
+}
+
+// ShouldSkipFileNameWithExplicit allows explicitly targeted --ext / -g globs (and .jsonl/.log under --hidden) through noise filters.
+func (m *Matcher) ShouldSkipFileNameWithExplicit(relPath, base string, explicitMatch bool) bool {
 	if !m.IncludeHidden && strings.HasPrefix(base, ".") {
 		return true
 	}
-	if !m.IncludeNoise {
+	if !m.IncludeNoise && !explicitMatch {
 		if defaultNoiseFiles[base] {
 			return true
 		}
@@ -237,7 +264,7 @@ func (m *Matcher) ShouldSkipFileName(relPath, base string) bool {
 			return true
 		}
 		ext := strings.ToLower(filepath.Ext(base))
-		if defaultNoiseExts[ext] {
+		if defaultNoiseExts[ext] && !(m.IncludeHidden && (ext == ".jsonl" || ext == ".log")) {
 			return true
 		}
 	}

@@ -69,7 +69,7 @@ tokgrep mcp                                 # Stdio JSON-RPC MCP server
 tokgrep stats                               # Cumulative token savings telemetry
 ```
 
-Supports standard `grep` and `rg` muscle-memory flags (`-rn`, `-E`, `-w`, `-i`, `-F`, `-l`, `-c`, `-t py`, `-e pat`, `-C 3`, `-A 5`, `-B 2`, `--include`, `--exclude-dir`).
+Supports standard `grep` and `rg` muscle-memory flags (`-rn`, `-E`, `-w`, `-i`, `-F`, `-v`, `-l`, `-c`, `-t py`, `-e pat`, `-C 3`, `-A 5`, `-B 2`, `--hidden`, `--include`, `--exclude-dir`).
 
 ---
 
@@ -94,15 +94,15 @@ Ready-to-use integrations are included for:
 - [Codex CLI](integrations/codex/config.toml)
 - [Antigravity (`mcp_config.json` & `SKILL.md`)](integrations/antigravity/)
 
-Exposes 6 strict schema-validated MCP tools: `tokgrep_search`, `tokgrep_scope`, `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map`, and `tokgrep_mac`. Automatically expands `~`, normalizes common alias keys (`dir`/`directory`, `pat`/`queries`), blocks accidental root `/` walks in `<1ms`, and skips cloud-synced placeholder folders.
+Exposes 6 strict schema-validated MCP tools: `tokgrep_search`, `tokgrep_scope`, `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map`, and `tokgrep_mac`. Automatically expands `~`, supports `hidden: true` (including `.jsonl`/`.log` session logs) and `invert: true` (`-v`), normalizes common alias keys (`dir`/`directory`, `pat`/`queries`), blocks accidental root `/` and bare `$HOME` walks in `<1ms`, and skips cloud-synced placeholder folders.
 
 ---
 
 ## Architecture
 
-- **`internal/ignore`**: Fast walker skipping VCS, build artifacts, lockfiles, and cloud-storage mounts (`CloudStorage`, `Library/Caches`, `node_modules`, `.build`, `DerivedData`) while guarding against accidental root `/` traversal.
-- **`internal/lang` & `internal/engine`**: Pure Go symbol/scope boundary extraction (`Go`, `Swift`, `TypeScript/JavaScript`, `Python`, `Rust`, `C/C++`, `Markdown`), definition-first salience scoring, POSIX BRE alternation normalization (`|`), and automatic zero-hit recovery (`camelCase` ↔ `snake_case`, fixed-string fallback).
-- **`internal/budget`**: Hard deterministic token-budget packer ensuring outputs never exceed agent truncation limits while preserving top-ranked definitions and enclosing function context.
+- **`internal/ignore`**: Fast walker skipping VCS, build artifacts, lockfiles, and cloud-storage mounts (`CloudStorage`, `Library`, `.Trash`, `node_modules`, `.build`, `DerivedData`) while guarding against accidental root `/` and bare `$HOME` traversal.
+- **`internal/lang` & `internal/engine`**: Pure Go symbol/scope boundary extraction (`Go`, `Swift`, `TypeScript/JavaScript`, `Python`, `Rust`, `C/C++`, `Markdown`), definition-first salience scoring, POSIX BRE alternation normalization (`|`), and 5-stage automatic zero-hit recovery (`camelCase` ↔ `snake_case`, case-insensitive, filename match, token co-occurrence, and bounded edit-distance symbol suggestions).
+- **`internal/budget`**: Hard deterministic token-budget packer ensuring outputs never exceed agent truncation limits while collapsing 1–3 hit micro-queries (`<512B`) into single-line output with zero banner overhead.
 - **`internal/mcp`**: Zero-fork stdio JSON-RPC server rejecting malformed/unknown arguments fail-closed.
 - **`internal/macos`**: Native `mdfind` Spotlight queries on macOS with bounded cross-platform filesystem fallback when `--in <dir>` is passed on Linux, Windows, or Spotlight-excluded paths.
 

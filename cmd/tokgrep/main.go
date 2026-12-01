@@ -16,7 +16,7 @@ import (
 	"github.com/kasempiternal/tokgrep/internal/telemetry"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 func usage() {
 	fmt.Print(`tokgrep ` + version + ` - Token-mindful, scope-aware agent search engine
@@ -47,13 +47,15 @@ FLAGS (search / scope / sym):
   -F, --fixed              Literal fixed-string search
   -i, --ignore-case        Force case-insensitive (default: smart-case)
   -S, --case-sensitive     Force case-sensitive
+  -v, --invert-match       Select non-matching lines (when pattern is supplied)
   -C, -A, -B <n>           Context lines around matches (prefer -s for full functions)
   --max-line <chars>       Max chars per line before centered match window (default: 180)
   --max-per-file <n>       Max hits shown per file before overflow note
   --max-scope-lines <n>    Max lines per enclosing block before smart elision (default: 55)
   --tests                  Do not demote test files in ranking
   --all, -u                Include noise files (lockfiles, minified, dist, .gitignored)
-  --hidden                 Include hidden dotfiles/dotdirs
+  --hidden                 Include hidden dotfiles/dotdirs and .jsonl/.log logs
+  --allow-root             Allow walking bare "/" or "$HOME" directly
   --no-fallback            Disable zero-hit automatic recovery
 `)
 }
@@ -204,7 +206,11 @@ func main() {
 		usage()
 		return
 	case "-v", "--version", "version":
-		fmt.Println("tokgrep", version)
+		if args[0] != "-v" || len(args) == 1 {
+			fmt.Println("tokgrep", version)
+			return
+		}
+		runSearch(args)
 		return
 	case "mcp":
 		if err := mcp.ServeStdio(); err != nil {
@@ -327,6 +333,8 @@ func runSearch(rawArgs []string) {
 			opts.IgnoreCase = parseBoolFlag(a, inlineVal, hasInline)
 		case "-S", "--case-sensitive":
 			opts.CaseSensitive = parseBoolFlag(a, inlineVal, hasInline)
+		case "-v", "--invert-match":
+			opts.InvertMatch = parseBoolFlag(a, inlineVal, hasInline)
 		case "-C", "--context":
 			opts.ContextLines = parseNonNegativeInt(a, needVal())
 		case "-B", "--before-context":
@@ -347,6 +355,8 @@ func runSearch(rawArgs []string) {
 			opts.IncludeNoise = parseBoolFlag(a, inlineVal, hasInline)
 		case "--hidden":
 			opts.IncludeHidden = parseBoolFlag(a, inlineVal, hasInline)
+		case "--allow-root":
+			opts.AllowRoot = parseBoolFlag(a, inlineVal, hasInline)
 		case "--no-fallback":
 			opts.NoFallback = parseBoolFlag(a, inlineVal, hasInline)
 		default:
@@ -499,6 +509,10 @@ func runMap(args []string) {
 			opts.Globs = append(opts.Globs, needVal())
 		case "--all", "-u":
 			opts.IncludeNoise = parseBoolFlag(a, inlineVal, hasInline)
+		case "--hidden":
+			opts.IncludeHidden = parseBoolFlag(a, inlineVal, hasInline)
+		case "--allow-root":
+			opts.AllowRoot = parseBoolFlag(a, inlineVal, hasInline)
 		default:
 			if strings.HasPrefix(raw, "-") {
 				fail("unknown map flag " + raw)

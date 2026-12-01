@@ -78,6 +78,13 @@ func FormatResult(res *engine.Result, opts engine.Options) string {
 		maxLine = 180
 	}
 
+	beforeCtx := max(opts.BeforeLines, opts.ContextLines)
+	afterCtx := max(opts.AfterLines, opts.ContextLines)
+	isCompact := opts.Mode == "" || opts.Mode == engine.ModeCompact
+	if isCompact && res.FilesMatched > 0 && res.TotalMatches <= 3 && res.RawGrepBytes > 0 && res.RawGrepBytes < 512 && beforeCtx == 0 && afterCtx == 0 {
+		return formatLeanMicro(res, maxLine)
+	}
+
 	var b strings.Builder
 
 	// Header: compact 1-line summary
@@ -117,7 +124,39 @@ func FormatResult(res *engine.Result, opts engine.Options) string {
 		return formatScopeMode(&b, res, budgetTok, maxLine, opts.MaxScopeLines)
 	}
 
-	return formatCompactMode(&b, res, budgetTok, maxLine, opts.MaxPerFile, max(opts.BeforeLines, opts.ContextLines), max(opts.AfterLines, opts.ContextLines))
+	return formatCompactMode(&b, res, budgetTok, maxLine, opts.MaxPerFile, beforeCtx, afterCtx)
+}
+
+func formatLeanMicro(res *engine.Result, maxLine int) string {
+	var b strings.Builder
+	for _, f := range res.Files {
+		ordered := make([]engine.Match, len(f.Matches))
+		copy(ordered, f.Matches)
+		sort.SliceStable(ordered, func(i, j int) bool {
+			if ordered[i].IsDef != ordered[j].IsDef {
+				return ordered[i].IsDef
+			}
+			return ordered[i].LineNum < ordered[j].LineNum
+		})
+		dirtyTag := ""
+		if f.Dirty {
+			dirtyTag = " [dirty]"
+		}
+		for _, m := range ordered {
+			defStar := ""
+			if m.IsDef {
+				defStar = "★"
+			}
+			encTag := ""
+			if m.Enclosing != nil && !m.IsDef {
+				encTag = fmt.Sprintf(" [%s %s]", m.Enclosing.Kind, m.Enclosing.Name)
+			}
+			lead := leadingSpaces(m.Text)
+			snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-lead), max(0, m.MatchEnd-lead), maxLine)
+			fmt.Fprintf(&b, "%s:L%d%s%s%s: %s\n", f.RelPath, m.LineNum, defStar, dirtyTag, encTag, snip)
+		}
+	}
+	return b.String()
 }
 
 func formatFilesMode(b *strings.Builder, res *engine.Result, budgetTok int, countOnly bool) string {
@@ -239,7 +278,7 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 						defStar = "★"
 					}
 					encTag := ""
-					if m.Enclosing != nil {
+					if m.Enclosing != nil && !m.IsDef {
 						encTag = fmt.Sprintf(" [%s %s]", m.Enclosing.Kind, m.Enclosing.Name)
 					}
 					snip := SnippetWindow(f.Lines[ln-1], m.Col, m.MatchEnd, maxLine)
@@ -257,7 +296,7 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 					defStar = "★"
 				}
 				encTag := ""
-				if m.Enclosing != nil {
+				if m.Enclosing != nil && !m.IsDef {
 					encTag = fmt.Sprintf(" [%s %s]", m.Enclosing.Kind, m.Enclosing.Name)
 				}
 				snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-leadingSpaces(m.Text)), max(0, m.MatchEnd-leadingSpaces(m.Text)), maxLine)

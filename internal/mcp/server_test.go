@@ -93,13 +93,27 @@ func TestMCPAliasesFailClosedUnknownKeysAndRootWalkGuard(t *testing.T) {
 		t.Fatalf("expected unknown key to fail closed, got txt=%q", txtUnknown)
 	}
 
-	// 3. Accidental root "/" walk must refuse immediately (<1ms) instead of timing out after 3m0s
-	txtRoot, isErrRoot := callTool("tokgrep_search", map[string]any{
-		"pattern": "ServeStdio",
-		"path":    "/",
+	for _, unsafePath := range []string{"/", "~"} {
+		txtGuard, isErrGuard := callTool("tokgrep_search", map[string]any{
+			"pattern": "ServeStdio",
+			"path":    unsafePath,
+		})
+		if !isErrGuard {
+			t.Fatalf("expected path=%q without allow_root to fail closed, got txt=%q", unsafePath, txtGuard)
+		}
+	}
+
+	tmp := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tmp, ".trace"), 0755)
+	_ = os.WriteFile(filepath.Join(tmp, ".trace", "run.jsonl"), []byte("{\"ok\":true}\n{\"err\":\"boom\"}\n"), 0644)
+	txtHid, isErrHid := callTool("tokgrep_search", map[string]any{
+		"pattern": "ok",
+		"path":    tmp,
+		"hidden":  true,
+		"invert":  true,
 	})
-	if !isErrRoot {
-		t.Fatalf("expected path=\"/\" without allow_root to fail closed, got txt=%q", txtRoot)
+	if isErrHid || !strings.Contains(txtHid, "boom") || strings.Contains(txtHid, "\"ok\":true") {
+		t.Fatalf("expected hidden+invert MCP search to return only boom line, got isErr=%v txt=%q", isErrHid, txtHid)
 	}
 }
 

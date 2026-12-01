@@ -19,6 +19,7 @@ Prefer `tokgrep` over standalone `grep`, `rg`, or `find` whenever inspecting loc
 | Recent local files (Spotlight + fs fallback) | `tokgrep mac "<query>" --in /abs/dir --recent 15m` | `tokgrep_mac({"query": "...", "in_dir": "/abs/dir", "recent": "15m"})` |
 
 ## Rules
-1. Always pass an explicit repository or subdirectory path (`Never walk /`).
+1. Always pass an explicit repository or subdirectory path (`Never walk / or bare ~`).
 2. Reach for `tokgrep -s` / `tokgrep_scope` when you need the body of a matched function instead of chaining `search -> read_file`.
 3. Batch related audit patterns with `tokgrep -q ...` / `tokgrep_batch` in one turn rather than emitting sequential single-pattern searches.
+4. Pass `--hidden` / `"hidden": true` when searching `.jsonl`/`.log` transcripts or dot-directories, and `-v` / `"invert": true` for inverted line matching.
