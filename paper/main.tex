@@ -3,7 +3,7 @@
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{lmodern}
-\usepackage[margin=0.66in,columnsep=0.24in]{geometry}
+\usepackage[margin=0.59in,columnsep=0.22in]{geometry}
 \usepackage{microtype}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
@@ -34,7 +34,7 @@
 \newcommand{\cmark}{\textcolor{emeraldDark}{\textbf{\checkmark}}}
 \newcommand{\xmark}{\textcolor{slateMid}{--}}
 
-\setlength{\parskip}{1.9pt}
+\setlength{\parskip}{1.4pt}
 \emergencystretch=1.5em
 \setlist[itemize]{leftmargin=1.1em,itemsep=1pt,topsep=2pt}
 
@@ -47,7 +47,7 @@
   \url{https://github.com/Kasempiternal/tokgrep} \textbar{} \href{https://doi.org/10.5281/zenodo.24691485}{DOI: 10.5281/zenodo.24691485}
 }
 
-\date{November 2026}
+\date{December 2026}
 
 \begin{document}
 \maketitle
@@ -319,7 +319,7 @@ Key takeaways from Table~\ref{tab:bench}:
 \end{itemize}
 
 \subsection{Live Multi-Agent Code-Review A/B Deployment}
-We evaluated live production efficiency across parallel code-review subagents running identical audit instructions on the same model tier before and after enabling \toolname\ guidance ($n{=}4$ pure-\toolname\ vs.\ $n{=}3$ baseline \texttt{rg}/bash subagents; Table~\ref{tab:ab} and Figure~\ref{fig:ab}). Across 804 cumulative live telemetry events ($p_{50}=19.7$\,ms, \textbf{0/804} outputs $>46$\,KB; max 8.9\,KB), \toolname\ acts as an upfront context investor and heavy-tail clipper: at the median it invests $+0.5$\,KB over single-line \texttt{grep} (2,363\,B vs.\ 1,850\,B) to include symbol headers and 1-turn \texttt{-s} function bodies, while compressing $p_{90}$ output by \textbf{5.2$\times$} (30.2\,KB $\rightarrow$ 5.8\,KB) and clipping accidental multi-megabyte sweeps (up to 247\,MB raw stdout). In the code-review cohort (averaging \textbf{2.22 queries/turn}), \textbf{uncached fresh input tokens dropped by 48.4\%} and steps fell by \textbf{37.6\%}.
+We evaluated live production efficiency across parallel code-review subagents running identical audit instructions on the same model tier before and after enabling \toolname\ guidance ($n{=}4$ pure-\toolname\ vs.\ $n{=}3$ baseline \texttt{rg}/bash subagents; Table~\ref{tab:ab} and Figure~\ref{fig:ab}). Across \textbf{1,192 cumulative live telemetry events} spanning \textbf{58+ repositories} ($p_{50}=19.4$\,ms, \textbf{0/1,192} outputs $>46$\,KB vs.\ 78 raw $>46$\,KB overflows avoided, plus 36 automatic zero-hit dialect/casing recoveries), \toolname\ acts as an upfront context investor and heavy-tail clipper: at the median it invests $+0.3$\,KB over single-line \texttt{grep} (2,408\,B vs.\ 2,094\,B) to include symbol headers and 1-turn \texttt{-s} function bodies, while compressing $p_{90}$ output by \textbf{5.2$\times$} (29.2\,KB $\rightarrow$ 5.6\,KB) and clipping accidental multi-megabyte sweeps (up to 241.3\,MB raw stdout). In the code-review cohort (averaging \textbf{2.22 queries/turn}), \textbf{uncached fresh input tokens dropped by 48.4\%} and steps fell by \textbf{37.6\%}.
 
 \begin{table}[t]
 \centering
@@ -356,12 +356,15 @@ Yang et al.~\cite{yang2024sweagent} established that bounded ACI wrappers outper
 \paragraph{Code Search Tools and Repository Maps.}
 Wu and Manber's classic 1992 \texttt{agrep}~\cite{wu1992agrep} pioneered bit-parallel approximate string matching; whereas \texttt{agrep} targets edit-distance matching, \toolname\ addresses bounded-context token packing and agent dialect recovery. Modern systems either prioritize raw regex throughput (\texttt{ripgrep}~\cite{gallant2016ripgrep}; note naive \texttt{rg | head} pipes truncate in unranked path order without syntactic closure), AST rewriting (\texttt{ast-grep}), pre-built code graphs and PageRank repository maps (Aider~\cite{gauthier2024aider}, Agentless~\cite{xia2024agentless}, RepoGraph~\cite{ouyang2025repograph}, LocAgent~\cite{chen2025locagent}), or stateful LSP/embedding daemons (\texttt{Serena}, \texttt{mgrep}). As summarized in Table~\ref{tab:compare}, \toolname\ uniquely combines zero-index cold start, bounded token packing, 1-turn enclosing scope, dialect recovery, and MCP serving~\cite{anthropic2024mcp} in a single static binary.
 
+\paragraph{Programmatic Tool Orchestration (``Code Mode'').}
+Cloudflare~\cite{varda2025codemode}, Indent~\cite{segaran2026indent}, and Claude Code's experimental \texttt{REPL}~\cite{anthropic2026codemode} replace per-endpoint MCP schemas and sequential tool turns with LLM-authored JavaScript/TypeScript scripts executed in sandboxes. While Code Mode effectively compresses $600+$ SaaS API schemas and cross-tool joins, it incurs script-generation output tokens and sandbox overhead on small toolsets while leaving local code retrieval unsolved: canonical Code Mode workflows still invoke unranked \texttt{rg -l "..." | split("\textbackslash n")[0]}~\cite{anthropic2026codemode}, suffering lexicographical selection bias, missing syntactic scope, and zero dialect recovery. \toolname\ operates orthogonally at the retrieval primitive layer---serving either as a compact 6-tool MCP/CLI interface or as a ranked primitive called inside Code Mode scripts.
+
 \section{Conclusion}
 POSIX search tools expose an unbudgeted, dialect-fragile interface poorly matched to autoregressive coding agents. Through an empirical audit of 315,624 tool calls and 2.665B context tokens, we quantified how silent truncation, Search-to-Read amplification, and 38.5-turn context compounding inflate token cost. By unifying salience-based token budgeting, 1-turn scope extraction, POSIX/casing recovery, and zero-fork MCP serving in \toolname, developers can eliminate truncation blind spots and cut uncached code-review token consumption by nearly half with zero external dependencies across macOS, Linux, and Windows.
 
 {\footnotesize
 \let\oldthebibliography\thebibliography
-\renewcommand{\thebibliography}[1]{\oldthebibliography{#1}\setlength{\itemsep}{1.2pt}\setlength{\parskip}{0pt}}
+\renewcommand{\thebibliography}[1]{\oldthebibliography{#1}\setlength{\itemsep}{0.2pt}\setlength{\parskip}{0pt}}
 \bibliographystyle{plain}
 \bibliography{references}
 }

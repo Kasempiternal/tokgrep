@@ -35,6 +35,7 @@ An audit of **3,295 real coding-agent sessions** (`315,624` tool calls, `705.6 M
    - **-24.0%** total context tokens (`4.18M` → `3.18M`)
    - **-37.6%** steps to completion (`107.0` → `66.8`)
    - **-84.9%** truncation events (`5.3` → `0.8`)
+   - **1,192 live production invocations across 58+ repositories:** `19.4ms` median latency, **0 / 1,192** outputs `>46KB` (`78` raw `>46KB` overflows avoided), `5.2x` `p90` byte compression, and `36` automatic zero-hit dialect/casing recoveries (works standalone via CLI/MCP or inside programmatic "Code Mode" sandboxes).
 
 ---
 

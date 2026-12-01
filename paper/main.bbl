@@ -5,6 +5,11 @@
 \newblock Model context protocol ({MCP}) specification.
 \newblock \url{https://modelcontextprotocol.io}, 2024.
 
+\bibitem{anthropic2026codemode}
+{Anthropic}.
+\newblock Run tool calls from code with code mode.
+\newblock \url{https://code.claude.com/docs/en/code-mode}, 2026.
+
 \bibitem{chen2026codegrep}
 Wuya Chen, Yihao Yang, Yang Cao, and Yue Lin.
 \newblock {CodeGrep}: An {RL}-trained retrieval agent for {LLM} coding agents.
@@ -53,6 +58,16 @@ Siru Ouyang, Wenhao Yu, Kaixin Ma, Zilin Xiao, Zhihan Zhang, Mengzhao Jia,
   repository-level code graph.
 \newblock In {\em International Conference on Learning Representations (ICLR)},
   2025.
+
+\bibitem{segaran2026indent}
+Joshua Segaran.
+\newblock Scaling agent capabilities with code mode.
+\newblock \url{https://indent.com/blog/code-mode}, 2026.
+
+\bibitem{varda2025codemode}
+Kenton Varda and Sunil Pai.
+\newblock Code mode: The better way to use {MCP}.
+\newblock \url{https://blog.cloudflare.com/code-mode/}, 2025.
 
 \bibitem{wang2026greprag}
 Baoyi Wang, Xingliang Wang, Guochang Li, Chen Zhi, Junxiao Han, Xinkui Zhao,
