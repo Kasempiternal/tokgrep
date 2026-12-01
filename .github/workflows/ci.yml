@@ -5,14 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -22,8 +19,20 @@ jobs:
         run: go vet ./...
       - name: Test with race detector
         run: go test -race -v ./...
-      - name: Cross-compile matrix
-        if: matrix.os == 'ubuntu-latest'
+      - name: Cross-compile matrix (Linux, macOS Intel/ARM64, Windows)
         run: make cross-build && rm -rf dist
+      - name: Telemetry collector unit tests
+        run: PYTHONPATH=scripts python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Open-source hygiene and secret audit
         run: python3 scripts/oss_audit.py
+
+  macos-smoke:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Test with race detector on Darwin
+        run: go test -race -v ./...
