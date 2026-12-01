@@ -29,6 +29,7 @@ bench: build
 	python3 benchmarks/bench_self.py --repo . --tokgrep ./$(BINARY)
 
 oss-audit:
+	PYTHONPATH=scripts python3 -m unittest discover -s scripts -p 'test_*.py'
 	python3 scripts/oss_audit.py
 
 paper:

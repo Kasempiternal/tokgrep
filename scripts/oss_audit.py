@@ -32,7 +32,7 @@ FORBIDDEN_WORD_HASHES = {
 }
 
 SKIP_DIRS = {".git", "dist", "__pycache__"}
-TEXT_SUFFIXES = (".go", ".mod", ".md", ".py", ".sh", ".yml", ".yaml", ".json", ".toml", ".tex", ".bib", ".bbl", "Makefile", "LICENSE")
+TEXT_SUFFIXES = (".go", ".mod", ".md", ".py", ".sh", ".yml", ".yaml", ".json", ".jsonl", ".csv", ".toml", ".tex", ".bib", ".bbl", "Makefile", "LICENSE")
 
 
 def audit_repo(root: str = REPO_ROOT) -> list[str]:
