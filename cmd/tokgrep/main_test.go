@@ -63,7 +63,7 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 	}
 	telPath := filepath.Join(t.TempDir(), "telemetry.jsonl")
 	mcpCmd := exec.Command(aliasBin, "mcp")
-	mcpCmd.Env = append(mcpCmd.Environ(), "TOKGREP_TELEMETRY_PATH="+telPath)
+	mcpCmd.Env = append(mcpCmd.Environ(), "TOKGREP_TELEMETRY_PATH="+telPath, "TOKGREP_NO_TELEMETRY=0")
 	mcpCmd.Stdin = strings.NewReader(
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" +
 			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"altgrep_search","arguments":{"pattern":"ServeStdio","path":"` + repoRoot + `"}}}` + "\n",

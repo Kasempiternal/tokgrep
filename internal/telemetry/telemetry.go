@@ -39,8 +39,8 @@ type Event struct {
 
 var writeMu sync.Mutex
 
-// AnonymizePath hashes a directory/file path into an 8-hex-char identifier so
-// multi-repo telemetry can be stratified without leaking local filesystem paths.
+// AnonymizePath hashes the enclosing git repository root (or directory path) into an
+// 8-hex-char identifier so subdirectory/single-file searches group under one repo_id.
 func AnonymizePath(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -50,8 +50,28 @@ func AnonymizePath(raw string) string {
 	if err != nil {
 		abs = filepath.Clean(trimmed)
 	}
-	sum := sha256.Sum256([]byte(abs))
+	root := canonicalRepoRoot(abs)
+	sum := sha256.Sum256([]byte(root))
 	return hex.EncodeToString(sum[:4])
+}
+
+func canonicalRepoRoot(abs string) string {
+	cur := abs
+	if fi, err := os.Stat(cur); err == nil && !fi.IsDir() {
+		cur = filepath.Dir(cur)
+	}
+	probe := cur
+	for depth := 0; depth < 16; depth++ {
+		if _, err := os.Stat(filepath.Join(probe, ".git")); err == nil {
+			return probe
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe || parent == "/" {
+			break
+		}
+		probe = parent
+	}
+	return cur
 }
 
 func logPath() string {

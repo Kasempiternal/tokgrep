@@ -19,7 +19,17 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SNAPSHOT_DIR = REPO_ROOT / "benchmarks" / "telemetry_snapshots"
 
 SHELL_SEARCH_RE = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:rg|grep|egrep|fgrep|find)\b")
+STANDALONE_LOCAL_SEARCH_RE = re.compile(r"(?:^|&&|\|\||;|\$\()\s*(?:sudo\s+)?(?:rg|grep|egrep|fgrep|find)\b")
+REMOTE_EXEC_PREFIX_RE = re.compile(r"^\s*(?:kubectl|tsh|ssh|docker\s+(?:exec|logs)|sky\s+(?:exec|logs))\b")
 TOKGREP_CLI_RE = re.compile(r"(?:^|[;&|]\s*)(?:[\w./~-]+/)?(?:tokgrep|agrep)\b")
+
+
+def is_out_of_scope_shell_grep(cmd: str) -> bool:
+    if REMOTE_EXEC_PREFIX_RE.search(cmd):
+        return True
+    if not STANDALONE_LOCAL_SEARCH_RE.search(cmd) and re.search(r"\|\s*(?:grep|egrep|fgrep|rg)\b", cmd):
+        return True
+    return False
 
 
 def pct(sorted_vals: list[float], q: float) -> float:
@@ -209,13 +219,35 @@ def unwrap_maybe_json_str(val: object) -> str:
     return s
 
 
-def extract_turn_actions_claude(filepath: str) -> list[list[str]]:
+def _line_in_window(obj: dict, cutoff_dt: dt.datetime | None) -> bool:
+    if cutoff_dt is None:
+        return True
+    raw_ts = str(obj.get("timestamp") or obj.get("created_at") or obj.get("time") or "")
+    if not raw_ts:
+        return True
+    parsed = parse_ts(raw_ts)
+    return parsed is None or parsed >= cutoff_dt
+
+
+def _classify_shell_cmd(cmd: str) -> str:
+    if TOKGREP_CLI_RE.search(cmd):
+        return "tokgrep_scope" if " -s " in f" {cmd} " else "tokgrep_cli"
+    if SHELL_SEARCH_RE.search(cmd):
+        if is_out_of_scope_shell_grep(cmd):
+            return "out_of_scope_shell"
+        return f"shell_bypass:{classify_shell_bypass(cmd)}"
+    return "other"
+
+
+def extract_turn_actions_claude(filepath: str, cutoff_dt: dt.datetime | None = None) -> list[list[str]]:
     turns: list[list[str]] = []
     with open(filepath, "r", encoding="utf-8", errors="ignore") as fh:
         for line in fh:
             try:
                 obj = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict) or not _line_in_window(obj, cutoff_dt):
                 continue
             content = (obj.get("message") or {}).get("content")
             if not isinstance(content, list):
@@ -233,13 +265,7 @@ def extract_turn_actions_claude(filepath: str) -> list[list[str]]:
                 elif name.startswith("mcp__") and ("tokgrep" in name or "agrep" in name):
                     turn_acts.append("tokgrep_scope" if "scope" in name else "tokgrep_mcp")
                 elif name == "Bash":
-                    cmd = str(inp.get("command") or "")
-                    if TOKGREP_CLI_RE.search(cmd):
-                        turn_acts.append("tokgrep_scope" if " -s " in f" {cmd} " else "tokgrep_cli")
-                    elif SHELL_SEARCH_RE.search(cmd):
-                        turn_acts.append(f"shell_bypass:{classify_shell_bypass(cmd)}")
-                    else:
-                        turn_acts.append("other")
+                    turn_acts.append(_classify_shell_cmd(str(inp.get("command") or "")))
                 else:
                     turn_acts.append("other")
             if turn_acts:
@@ -247,13 +273,15 @@ def extract_turn_actions_claude(filepath: str) -> list[list[str]]:
     return turns
 
 
-def extract_turn_actions_agy(filepath: str) -> list[list[str]]:
+def extract_turn_actions_agy(filepath: str, cutoff_dt: dt.datetime | None = None) -> list[list[str]]:
     turns: list[list[str]] = []
     with open(filepath, "r", encoding="utf-8", errors="ignore") as fh:
         for line in fh:
             try:
                 obj = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict) or not _line_in_window(obj, cutoff_dt):
                 continue
             tcalls = obj.get("tool_calls") or []
             if not tcalls:
@@ -276,13 +304,7 @@ def extract_turn_actions_agy(filepath: str) -> list[list[str]]:
                     else:
                         turn_acts.append("other")
                 elif name == "run_command":
-                    cmd = unwrap_maybe_json_str(args.get("CommandLine", ""))
-                    if TOKGREP_CLI_RE.search(cmd):
-                        turn_acts.append("tokgrep_scope" if " -s " in f" {cmd} " else "tokgrep_cli")
-                    elif SHELL_SEARCH_RE.search(cmd):
-                        turn_acts.append(f"shell_bypass:{classify_shell_bypass(cmd)}")
-                    else:
-                        turn_acts.append("other")
+                    turn_acts.append(_classify_shell_cmd(unwrap_maybe_json_str(args.get("CommandLine", ""))))
                 else:
                     turn_acts.append("other")
             if turn_acts:
@@ -290,13 +312,15 @@ def extract_turn_actions_agy(filepath: str) -> list[list[str]]:
     return turns
 
 
-def extract_turn_actions_codex(filepath: str) -> list[list[str]]:
+def extract_turn_actions_codex(filepath: str, cutoff_dt: dt.datetime | None = None) -> list[list[str]]:
     turns: list[list[str]] = []
     with open(filepath, "r", encoding="utf-8", errors="ignore") as fh:
         for line in fh:
             try:
                 obj = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict) or not _line_in_window(obj, cutoff_dt):
                 continue
             payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
             if payload.get("type") != "function_call":
@@ -320,12 +344,7 @@ def extract_turn_actions_codex(filepath: str) -> list[list[str]]:
             elif name in ("shell", "exec_command", "container.exec"):
                 cmd_val = args.get("cmd") or args.get("command") or ""
                 cmd = " ".join(cmd_val) if isinstance(cmd_val, list) else str(cmd_val)
-                if TOKGREP_CLI_RE.search(cmd):
-                    turns.append(["tokgrep_scope" if " -s " in f" {cmd} " else "tokgrep_cli"])
-                elif SHELL_SEARCH_RE.search(cmd):
-                    turns.append([f"shell_bypass:{classify_shell_bypass(cmd)}"])
-                else:
-                    turns.append(["other"])
+                turns.append([_classify_shell_cmd(cmd)])
             else:
                 turns.append(["other"])
     return turns
@@ -334,6 +353,7 @@ def extract_turn_actions_codex(filepath: str) -> list[list[str]]:
 def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None = None) -> dict:
     base = home or pathlib.Path.home()
     cutoff = now_ts - (hours * 3600.0)
+    cutoff_dt = dt.datetime.fromtimestamp(cutoff, tz=dt.timezone.utc)
     sources = [
         ("claude_code", str(base / ".claude" / "projects" / "**" / "*.jsonl"), extract_turn_actions_claude),
         ("antigravity", str(base / ".gemini" / "antigravity" / "brain" / "*" / ".system_generated" / "logs" / "transcript.jsonl"), extract_turn_actions_agy),
@@ -348,13 +368,18 @@ def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None
     for harness, pattern, extractor in sources:
         matched_files = [f for f in glob.glob(pattern, recursive=True) if os.path.isfile(f) and os.path.getmtime(f) >= cutoff]
         counts = Counter()
+        active_sessions = 0
         for fpath in matched_files:
-            turns = extractor(fpath)
+            turns = extractor(fpath, cutoff_dt=cutoff_dt)
+            if turns:
+                active_sessions += 1
             for t_idx, turn_acts in enumerate(turns):
                 nxt_has_read = (t_idx + 1 < len(turns)) and ("read" in turns[t_idx + 1])
                 turn_buckets: set[str] = set()
                 for act in turn_acts:
-                    if act.startswith("shell_bypass:"):
+                    if act == "out_of_scope_shell":
+                        counts["excluded_remote_or_pipe_grep"] += 1
+                    elif act.startswith("shell_bypass:"):
                         reason = act.split(":", 1)[1]
                         counts["raw_shell_search"] += 1
                         bypass_reasons[reason] += 1
@@ -376,18 +401,20 @@ def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None
         search_total = counts["tokgrep_mcp"] + counts["tokgrep_cli"] + counts["native_search"] + counts["raw_shell_search"]
         tok_total = counts["tokgrep_mcp"] + counts["tokgrep_cli"]
         by_harness[harness] = {
-            "sessions_modified": len(matched_files),
+            "sessions_modified": active_sessions,
             "search_actions": search_total,
             "tokgrep_mcp": counts["tokgrep_mcp"],
             "tokgrep_cli": counts["tokgrep_cli"],
             "native_search": counts["native_search"],
             "raw_shell_search": counts["raw_shell_search"],
+            "excluded_remote_or_pipe_grep": counts["excluded_remote_or_pipe_grep"],
             "tokgrep_share_pct": round(100.0 * tok_total / search_total, 2) if search_total else 0.0,
         }
 
     tot_sessions = sum(h["sessions_modified"] for h in by_harness.values())
     tot_searches = sum(h["search_actions"] for h in by_harness.values())
     tot_tok = sum(h["tokgrep_mcp"] + h["tokgrep_cli"] for h in by_harness.values())
+    tot_excluded = sum(h["excluded_remote_or_pipe_grep"] for h in by_harness.values())
 
     chaining = {}
     for k in ("tokgrep_scope", "tokgrep_non_scope", "raw_or_native"):
@@ -404,6 +431,7 @@ def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None
         "sessions_modified": tot_sessions,
         "search_actions": tot_searches,
         "tokgrep_actions": tot_tok,
+        "excluded_remote_or_pipe_grep": tot_excluded,
         "tokgrep_adoption_pct": round(100.0 * tot_tok / tot_searches, 2) if tot_searches else 0.0,
         "shell_bypass_reasons": dict(bypass_reasons.most_common()),
         "search_to_read_chaining": chaining,
@@ -413,26 +441,31 @@ def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None
 
 def derive_recommendations(cum: dict, last24: dict, sess: dict) -> list[str]:
     recs: list[str] = []
-    calls = max(1, cum["calls"])
-    tiny_pct = 100.0 * cum["tiny_result_overhead_calls"] / calls
+    w_compact = last24.get("by_mode", {}).get("compact") or cum.get("by_mode", {}).get("compact") or {}
+    c_calls = max(1, int(w_compact.get("calls", 0) or 0))
+    c_over = int(w_compact.get("tiny_result_overhead_calls", 0) or 0)
+    tiny_pct = 100.0 * c_over / c_calls if w_compact else 0.0
     if tiny_pct >= 20.0:
         recs.append(
-            f"Tiny-match header overhead: {cum['tiny_result_overhead_calls']}/{cum['calls']} ({tiny_pct:.1f}%) calls emitted more bytes than raw grep because of header/file-banner framing on 1-2 hit queries. Consider an ultra-compact inline format when raw_bytes < 512."
+            f"Compact banner/context overhead (24h): {c_over}/{c_calls} ({tiny_pct:.1f}%) compact calls emitted more bytes than raw grep (includes -C/-A/-B context expansions and multi-file headers)."
         )
-    zero_pct = 100.0 * cum["zero_hit_unrecovered"] / calls
-    if cum["zero_hit_unrecovered"] > 0:
+    w_calls = max(1, int(last24.get("calls", 0) or cum["calls"]))
+    w_unrec = int(last24.get("zero_hit_unrecovered", 0) if last24.get("calls") else cum["zero_hit_unrecovered"])
+    w_rec = int(last24.get("fallback_recovered", 0) if last24.get("calls") else cum["fallback_recovered"])
+    if w_unrec > 0:
         recs.append(
-            f"Unrecovered zero-hit queries: {cum['zero_hit_unrecovered']}/{cum['calls']} ({zero_pct:.1f}%) returned 0 matches after fallback vs {cum['fallback_recovered']} recovered. Consider adding optional fuzzy symbol/stem suggestions on 0-hit searches."
+            f"Zero-hit queries (24h): {w_rec} auto-recovered vs {w_unrec} unrecovered ({100.0 * w_unrec / w_calls:.1f}% of calls, including genuine absence checks)."
         )
     bypasses = sess.get("shell_bypass_reasons") or {}
     if bypasses:
         top_reason, top_cnt = next(iter(bypasses.items()))
         recs.append(
-            f"Top 24h shell-search bypass class: '{top_reason}' ({top_cnt} raw rg/grep/find calls across {sess['sessions_modified']} active transcripts; live tokgrep share {sess['tokgrep_adoption_pct']:.1f}%)."
+            f"Top 24h local shell-search bypass: '{top_reason}' ({top_cnt} local rg/grep/find calls across {sess['sessions_modified']} active transcripts; true local tokgrep share {sess['tokgrep_adoption_pct']:.1f}%, excluding {sess.get('excluded_remote_or_pipe_grep', 0)} remote/pipe greps)."
         )
-    if cum["slow_gt_250ms"] > 0:
+    w_slow = int(last24.get("slow_gt_250ms", 0) if last24.get("calls") else cum["slow_gt_250ms"])
+    if w_slow > 0:
         recs.append(
-            f"Tail latency: {cum['slow_gt_250ms']} cumulative calls exceeded 250ms (p99={cum['p99_ms']}ms, max={cum['max_ms']}ms). Profile cold directory walks or Spotlight fallback timeouts on large trees."
+            f"24h tail latency: {w_slow} calls exceeded 250ms (24h p99={last24['p99_ms']}ms, max={last24['max_ms']}ms vs cumulative p99={cum['p99_ms']}ms)."
         )
     return recs
 

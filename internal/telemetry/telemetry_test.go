@@ -14,9 +14,13 @@ func TestTelemetryRecordAnonymizeAndSummary(t *testing.T) {
 	t.Setenv("TOKGREP_NO_TELEMETRY", "")
 
 	secretPath := filepath.Join(t.TempDir(), "super_secret_repo_name")
+	_ = os.MkdirAll(filepath.Join(secretPath, ".git"), 0755)
+	subFile := filepath.Join(secretPath, "internal", "pkg", "handler.go")
+	_ = os.MkdirAll(filepath.Dir(subFile), 0755)
+	_ = os.WriteFile(subFile, []byte("package pkg\n"), 0644)
 	repoID := AnonymizePath(secretPath)
-	if len(repoID) != 8 || strings.Contains(repoID, "secret") {
-		t.Fatalf("expected 8-char hex digest, got %q", repoID)
+	if len(repoID) != 8 || strings.Contains(repoID, "secret") || AnonymizePath(subFile) != repoID {
+		t.Fatalf("expected consistent 8-char repo digest across repo root and subfiles, got %q vs %q", repoID, AnonymizePath(subFile))
 	}
 
 	Record(Event{

@@ -81,7 +81,7 @@ func FormatResult(res *engine.Result, opts engine.Options) string {
 	beforeCtx := max(opts.BeforeLines, opts.ContextLines)
 	afterCtx := max(opts.AfterLines, opts.ContextLines)
 	isCompact := opts.Mode == "" || opts.Mode == engine.ModeCompact
-	if isCompact && res.FilesMatched > 0 && res.TotalMatches <= 3 && res.RawGrepBytes > 0 && res.RawGrepBytes < 512 && beforeCtx == 0 && afterCtx == 0 {
+	if isCompact && res.FilesMatched > 0 && res.TotalMatches <= 8 && res.RawGrepBytes > 0 && res.RawGrepBytes < 1024 && beforeCtx == 0 && afterCtx == 0 {
 		return formatLeanMicro(res, maxLine)
 	}
 

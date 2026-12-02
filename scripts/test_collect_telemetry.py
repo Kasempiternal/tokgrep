@@ -59,11 +59,14 @@ class CollectTelemetryTest(unittest.TestCase):
             claude_dir.mkdir(parents=True)
             (claude_dir / "s1.jsonl").write_text(
                 "\n".join([
-                    json.dumps({"message": {"content": [{"type": "tool_use", "name": "mcp__tokgrep__tokgrep_scope", "input": {"pattern": " secret_path ", "path": fake_user_dir}}]}}),
-                    json.dumps({"message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": fake_user_dir + "/a.py"}}]}}),
-                    json.dumps({"message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": fake_user_dir + "/b.py"}}]}}),
-                    json.dumps({"message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "rg -C 3 foo src/"}}]}}),
-                    json.dumps({"message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": fake_user_dir + "/a.py"}}]}}),
+                    json.dumps({"timestamp": "2026-11-25T10:00:00Z", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "grep -rn stale_old_turn src/"}}]}}),
+                    json.dumps({"timestamp": "2026-12-01T09:00:00Z", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "kubectl exec pod-1 -- bash -lc 'echo ok; grep -E vllm /tmp/run.log'"}}]}}),
+                    json.dumps({"timestamp": "2026-12-01T09:05:00Z", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ps aux | grep python"}}]}}),
+                    json.dumps({"timestamp": "2026-12-01T10:00:00Z", "message": {"content": [{"type": "tool_use", "name": "mcp__tokgrep__tokgrep_scope", "input": {"pattern": " secret_path ", "path": fake_user_dir}}]}}),
+                    json.dumps({"timestamp": "2026-12-01T10:01:00Z", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": fake_user_dir + "/a.py"}}]}}),
+                    json.dumps({"timestamp": "2026-12-01T10:02:00Z", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": fake_user_dir + "/b.py"}}]}}),
+                    json.dumps({"timestamp": "2026-12-01T10:03:00Z", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "rg -C 3 foo src/"}}]}}),
+                    json.dumps({"timestamp": "2026-12-01T10:04:00Z", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": fake_user_dir + "/a.py"}}]}}),
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -89,6 +92,7 @@ class CollectTelemetryTest(unittest.TestCase):
             sess = payload["session_audit"]
             self.assertEqual(sess["search_actions"], 2)
             self.assertEqual(sess["tokgrep_actions"], 1)
+            self.assertEqual(sess["excluded_remote_or_pipe_grep"], 2)
             self.assertEqual(sess["shell_bypass_reasons"], {"context_window_flags_CAB": 1})
             self.assertEqual(sess["search_to_read_chaining"]["tokgrep_scope"]["followed_by_read"], 0)
             self.assertEqual(sess["search_to_read_chaining"]["raw_or_native"]["followed_by_read"], 1)
