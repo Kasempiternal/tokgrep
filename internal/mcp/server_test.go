@@ -115,6 +115,13 @@ func TestMCPAliasesFailClosedUnknownKeysAndRootWalkGuard(t *testing.T) {
 	if isErrHid || !strings.Contains(txtHid, "boom") || strings.Contains(txtHid, "\"ok\":true") {
 		t.Fatalf("expected hidden+invert MCP search to return only boom line, got isErr=%v txt=%q", isErrHid, txtHid)
 	}
+
+	for _, tool := range toolSchemas() {
+		schema, ok := tool["inputSchema"].(map[string]any)
+		if !ok || schema["additionalProperties"] != false {
+			t.Fatalf("expected additionalProperties=false on %v, got %+v", tool["name"], schema)
+		}
+	}
 }
 
 func TestMCPTelemetryAllToolFamiliesAndDefaultBudgets(t *testing.T) {
