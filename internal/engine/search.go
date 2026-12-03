@@ -104,7 +104,8 @@ type compiledQuery struct {
 	normalized string
 	re         *regexp.Regexp
 	literal    []byte
-	literalCI  []byte // lowercased ASCII bytes for zero-alloc SIMD prefilter
+	literalCI  []byte   // lowercased ASCII bytes for zero-alloc SIMD prefilter
+	requiredCI [][]byte // required lowercased ASCII substrings (all must match)
 	asciiCI    bool
 }
 
@@ -299,6 +300,19 @@ func matchFoldAt(slice, needleLower []byte) bool {
 
 func fastPrefilter(data []byte, queries []*compiledQuery) bool {
 	for _, q := range queries {
+		if len(q.requiredCI) > 0 {
+			allPresent := true
+			for _, req := range q.requiredCI {
+				if !containsASCIIFold(data, req) {
+					allPresent = false
+					break
+				}
+			}
+			if allPresent {
+				return true
+			}
+			continue
+		}
 		if q.literal != nil {
 			if bytes.Contains(data, q.literal) {
 				return true
@@ -894,78 +908,6 @@ func Search(opts Options) (*Result, error) {
 	return res, nil
 }
 
-func scanCandidates(candidates []fileCandidate, queries []*compiledQuery, dirtyFiles map[string]bool, opts Options) []FileResult {
-	workers := min(runtime.NumCPU(), max(1, len(candidates)))
-	jobs := make(chan fileCandidate, workers*4)
-	outCh := make(chan FileResult, workers*4)
-
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			buf := make([]byte, 0, 64*1024)
-			for fc := range jobs {
-				var data []byte
-				var ok bool
-				data, buf, ok = readFileBounded(fc.absPath, 4*1024*1024, buf)
-				if !ok || !fastPrefilter(data, queries) {
-					continue
-				}
-				lines := strings.Split(string(data), "\n")
-				var matches []Match
-				for idx, line := range lines {
-					for qi, q := range queries {
-						if loc := q.re.FindStringIndex(line); loc != nil {
-							matches = append(matches, Match{
-								LineNum:    idx + 1,
-								Col:        loc[0],
-								MatchEnd:   loc[1],
-								Text:       line,
-								WholeWord:  isWholeWord(line, loc[0], loc[1]),
-								QueryIndex: qi,
-							})
-							break
-						}
-					}
-				}
-				if len(matches) == 0 {
-					continue
-				}
-				dirty := dirtyFiles != nil && dirtyFiles[fc.relPath]
-				outCh <- FileResult{
-					Path:      fc.absPath,
-					RelPath:   fc.relPath,
-					Lang:      lang.Detect(fc.relPath).Name,
-					Dirty:     dirty,
-					Score:     scoreFile(fc.relPath, dirty, matches, opts.IncludeTests),
-					TotalHits: len(matches),
-					Matches:   matches,
-				}
-			}
-		}()
-	}
-	go func() {
-		for _, c := range candidates {
-			jobs <- c
-		}
-		close(jobs)
-		wg.Wait()
-		close(outCh)
-	}()
-	var results []FileResult
-	for fr := range outCh {
-		results = append(results, fr)
-	}
-	sort.Slice(results, func(i, j int) bool {
-		if results[i].Score != results[j].Score {
-			return results[i].Score > results[j].Score
-		}
-		return results[i].RelPath < results[j].RelPath
-	})
-	return results
-}
-
 func splitIdentifier(s string) []string {
 	var tokens []string
 	var cur strings.Builder
@@ -992,8 +934,82 @@ func splitIdentifier(s string) []string {
 	return tokens
 }
 
+func matchLinesForQuery(fc fileCandidate, lines []string, q *compiledQuery, dirtyFiles map[string]bool, includeTests bool) (FileResult, bool) {
+	var matches []Match
+	for idx, line := range lines {
+		if loc := q.re.FindStringIndex(line); loc != nil {
+			matches = append(matches, Match{
+				LineNum:   idx + 1,
+				Col:       loc[0],
+				MatchEnd:  loc[1],
+				Text:      line,
+				WholeWord: isWholeWord(line, loc[0], loc[1]),
+			})
+		}
+	}
+	if len(matches) == 0 {
+		return FileResult{}, false
+	}
+	dirty := dirtyFiles != nil && dirtyFiles[fc.relPath]
+	return FileResult{
+		Path:      fc.absPath,
+		RelPath:   fc.relPath,
+		Lang:      lang.Detect(fc.relPath).Name,
+		Dirty:     dirty,
+		Score:     scoreFile(fc.relPath, dirty, matches, includeTests),
+		TotalHits: len(matches),
+		Matches:   matches,
+	}, true
+}
+
+func sortFallbackFiles(results []FileResult, capN int) []FileResult {
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Score != results[j].Score {
+			return results[i].Score > results[j].Score
+		}
+		return results[i].RelPath < results[j].RelPath
+	})
+	if len(results) > capN {
+		results = results[:capN]
+	}
+	return results
+}
+
+func prioritizeFallbackPool(candidates []fileCandidate, dirtyFiles map[string]bool, maxFiles int) []fileCandidate {
+	if len(candidates) <= maxFiles {
+		return candidates
+	}
+	code := make([]fileCandidate, 0, maxFiles)
+	other := make([]fileCandidate, 0, 512)
+	for _, c := range candidates {
+		spec := lang.Detect(c.relPath)
+		if (dirtyFiles != nil && dirtyFiles[c.relPath]) || (spec.Name != "markdown" && spec.Name != "text" && spec.Name != "config") {
+			code = append(code, c)
+		} else if len(other) < maxFiles {
+			other = append(other, c)
+		}
+	}
+	if len(code) >= maxFiles {
+		return code[:maxFiles]
+	}
+	need := maxFiles - len(code)
+	if need > len(other) {
+		need = len(other)
+	}
+	return append(code, other[:need]...)
+}
+
 func runZeroHitFallback(pattern string, candidates []fileCandidate, dirtyFiles map[string]bool, opts Options) *FallbackHint {
 	tokens := splitIdentifier(pattern)
+
+	var cqFlex, cqCI, cqLongest *compiledQuery
+	var flexPat string
+	var tokBytes [][]byte
+	for _, t := range tokens {
+		if len(t) >= 2 && isASCII(t) {
+			tokBytes = append(tokBytes, []byte(strings.ToLower(t)))
+		}
+	}
 
 	if len(tokens) >= 2 {
 		var escaped []string
@@ -1003,38 +1019,138 @@ func runZeroHitFallback(pattern string, candidates []fileCandidate, dirtyFiles m
 			}
 		}
 		if len(escaped) >= 2 {
-			flexPat := strings.Join(escaped, `[_.\-\s]?`)
+			flexPat = strings.Join(escaped, `[_.\-\s]?`)
 			if cq, err := compileQuery(flexPat, false, false, false, true); err == nil {
-				files := scanCandidates(candidates, []*compiledQuery{cq}, dirtyFiles, opts)
-				if len(files) > 0 {
-					if len(files) > 6 {
-						files = files[:6]
-					}
-					return &FallbackHint{
-						Stage:   "identifier_case_style",
-						Query:   flexPat,
-						Files:   files,
-						Message: fmt.Sprintf("0 exact hits for %q; matched alternate identifier casing/separator (%s)", pattern, flexPat),
+				var reqs [][]byte
+				for _, t := range tokens {
+					if len(t) > 0 && isASCII(t) {
+						reqs = append(reqs, []byte(strings.ToLower(t)))
 					}
 				}
+				sort.Slice(reqs, func(i, j int) bool { return len(reqs[i]) > len(reqs[j]) })
+				cq.requiredCI = reqs
+				cqFlex = cq
 			}
 		}
 	}
 
 	if hasUpper(pattern) && !opts.IgnoreCase {
 		if cq, err := compileQuery(pattern, opts.FixedStrings, opts.WordRegexp, false, true); err == nil {
-			files := scanCandidates(candidates, []*compiledQuery{cq}, dirtyFiles, opts)
-			if len(files) > 0 {
-				if len(files) > 6 {
-					files = files[:6]
-				}
-				return &FallbackHint{
-					Stage:   "case_insensitive",
-					Query:   pattern,
-					Files:   files,
-					Message: fmt.Sprintf("0 exact-case hits for %q; found case-insensitive matches", pattern),
-				}
+			cqCI = cq
+		}
+	}
+
+	longest := ""
+	if len(tokens) >= 2 {
+		for _, t := range tokens {
+			if len(t) > len(longest) {
+				longest = t
 			}
+		}
+		if len(longest) >= 4 {
+			if cq, err := compileQuery(longest, true, false, false, true); err == nil {
+				cqLongest = cq
+			}
+		}
+	}
+
+	var stage1Files, stage2Files, stage4Files []FileResult
+	if cqFlex != nil || cqCI != nil || cqLongest != nil {
+		pool := prioritizeFallbackPool(candidates, dirtyFiles, 4000)
+		workers := min(runtime.NumCPU(), max(1, min(12, len(pool))))
+		jobs := make(chan fileCandidate, workers*4)
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				buf := make([]byte, 0, 64*1024)
+				var loc1, loc2, loc4 []FileResult
+				for fc := range jobs {
+					var data []byte
+					var ok bool
+					data, buf, ok = readFileBounded(fc.absPath, 2*1024*1024, buf)
+					if !ok || len(data) == 0 {
+						continue
+					}
+					hit1 := cqFlex != nil && fastPrefilter(data, []*compiledQuery{cqFlex})
+					hit2 := cqCI != nil && fastPrefilter(data, []*compiledQuery{cqCI})
+					hit4 := false
+					if cqLongest != nil && fastPrefilter(data, []*compiledQuery{cqLongest}) {
+						if len(tokBytes) >= 2 {
+							found := 0
+							for _, tb := range tokBytes {
+								if containsASCIIFold(data, tb) {
+									found++
+									if found >= 2 {
+										hit4 = true
+										break
+									}
+								}
+							}
+						} else {
+							low := strings.ToLower(string(data))
+							found := 0
+							for _, t := range tokens {
+								if len(t) >= 2 && strings.Contains(low, t) {
+									found++
+								}
+							}
+							hit4 = found >= 2
+						}
+					}
+					if !hit1 && !hit2 && !hit4 {
+						continue
+					}
+					lines := strings.Split(string(data), "\n")
+					if hit1 {
+						if fr, ok := matchLinesForQuery(fc, lines, cqFlex, dirtyFiles, opts.IncludeTests); ok {
+							loc1 = append(loc1, fr)
+						}
+					}
+					if hit2 {
+						if fr, ok := matchLinesForQuery(fc, lines, cqCI, dirtyFiles, opts.IncludeTests); ok {
+							loc2 = append(loc2, fr)
+						}
+					}
+					if hit4 {
+						if fr, ok := matchLinesForQuery(fc, lines, cqLongest, dirtyFiles, opts.IncludeTests); ok {
+							loc4 = append(loc4, fr)
+						}
+					}
+				}
+				if len(loc1) > 0 || len(loc2) > 0 || len(loc4) > 0 {
+					mu.Lock()
+					stage1Files = append(stage1Files, loc1...)
+					stage2Files = append(stage2Files, loc2...)
+					stage4Files = append(stage4Files, loc4...)
+					mu.Unlock()
+				}
+			}()
+		}
+		for _, c := range pool {
+			jobs <- c
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
+	if len(stage1Files) > 0 {
+		return &FallbackHint{
+			Stage:   "identifier_case_style",
+			Query:   flexPat,
+			Files:   sortFallbackFiles(stage1Files, 6),
+			Message: fmt.Sprintf("0 exact hits for %q; matched alternate identifier casing/separator (%s)", pattern, flexPat),
+		}
+	}
+
+	if len(stage2Files) > 0 {
+		return &FallbackHint{
+			Stage:   "case_insensitive",
+			Query:   pattern,
+			Files:   sortFallbackFiles(stage2Files, 6),
+			Message: fmt.Sprintf("0 exact-case hits for %q; found case-insensitive matches", pattern),
 		}
 	}
 
@@ -1072,47 +1188,12 @@ func runZeroHitFallback(pattern string, candidates []fileCandidate, dirtyFiles m
 		}
 	}
 
-	if len(tokens) >= 2 {
-		longest := ""
-		for _, t := range tokens {
-			if len(t) > len(longest) {
-				longest = t
-			}
-		}
-		if len(longest) >= 4 {
-			if cq, err := compileQuery(longest, true, false, false, true); err == nil {
-				files := scanCandidates(candidates, []*compiledQuery{cq}, dirtyFiles, opts)
-				if len(files) > 0 {
-					var coFiles []FileResult
-					for _, f := range files {
-						data, err := os.ReadFile(f.Path)
-						if err != nil {
-							continue
-						}
-						low := strings.ToLower(string(data))
-						found := 0
-						for _, t := range tokens {
-							if len(t) >= 2 && strings.Contains(low, t) {
-								found++
-							}
-						}
-						if found >= 2 {
-							coFiles = append(coFiles, f)
-						}
-						if len(coFiles) >= 5 {
-							break
-						}
-					}
-					if len(coFiles) > 0 {
-						return &FallbackHint{
-							Stage:   "token_cooccurrence",
-							Query:   strings.Join(tokens, " + "),
-							Files:   coFiles,
-							Message: fmt.Sprintf("0 exact hits for %q; files containing multiple sub-tokens (%s)", pattern, strings.Join(tokens, ", ")),
-						}
-					}
-				}
-			}
+	if len(stage4Files) > 0 {
+		return &FallbackHint{
+			Stage:   "token_cooccurrence",
+			Query:   strings.Join(tokens, " + "),
+			Files:   sortFallbackFiles(stage4Files, 5),
+			Message: fmt.Sprintf("0 exact hits for %q; files containing multiple sub-tokens (%s)", pattern, strings.Join(tokens, ", ")),
 		}
 	}
 
@@ -1174,11 +1255,14 @@ func boundedEditDistance(a, b string, maxDist int) int {
 }
 
 func fuzzySymbolSuggestions(pattern string, candidates []fileCandidate, dirtyFiles map[string]bool) []string {
+	if strings.ContainsAny(pattern, `|*+?[](){}^$\`) {
+		return nil
+	}
 	qNorm := normalizeSymToken(pattern)
 	if len(qNorm) < 4 || len(qNorm) > 64 {
 		return nil
 	}
-	ordered := make([]fileCandidate, 0, min(len(candidates), 400))
+	ordered := make([]fileCandidate, 0, min(len(candidates), 240))
 	for _, c := range candidates {
 		spec := lang.Detect(c.relPath)
 		if spec.Name == "text" || spec.Name == "config" || spec.Name == "markdown" || spec.Name == "yaml" {
@@ -1194,8 +1278,11 @@ func fuzzySymbolSuggestions(pattern string, candidates []fileCandidate, dirtyFil
 		}
 		return ordered[i].relPath < ordered[j].relPath
 	})
-	if len(ordered) > 400 {
-		ordered = ordered[:400]
+	if len(ordered) > 240 {
+		ordered = ordered[:240]
+	}
+	if len(ordered) == 0 {
+		return nil
 	}
 
 	maxDist := min(3, max(2, len(qNorm)/4))
@@ -1203,40 +1290,66 @@ func fuzzySymbolSuggestions(pattern string, candidates []fileCandidate, dirtyFil
 		dist  int
 		entry string
 	}
+	workers := min(runtime.NumCPU(), min(8, len(ordered)))
+	jobs := make(chan fileCandidate, len(ordered))
+	for _, fc := range ordered {
+		jobs <- fc
+	}
+	close(jobs)
+
+	var mu sync.Mutex
 	var hits []symCand
 	seen := make(map[string]bool)
-	buf := make([]byte, 0, 64*1024)
-	for _, fc := range ordered {
-		var data []byte
-		var ok bool
-		data, buf, ok = readFileBounded(fc.absPath, 512*1024, buf)
-		if !ok || len(data) == 0 {
-			continue
-		}
-		syms := lang.ExtractSymbols(fc.relPath, strings.Split(string(data), "\n"))
-		for _, s := range syms {
-			sNorm := normalizeSymToken(s.Name)
-			if len(sNorm) < 3 {
-				continue
-			}
-			dist := maxDist + 1
-			if strings.Contains(sNorm, qNorm) || (len(sNorm) >= 5 && strings.Contains(qNorm, sNorm)) {
-				dist = 1
-			} else {
-				d := boundedEditDistance(qNorm, sNorm, maxDist)
-				if d <= maxDist && float64(d)/float64(max(len(qNorm), len(sNorm))) <= 0.34 {
-					dist = d
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 0, 64*1024)
+			var local []symCand
+			for fc := range jobs {
+				var data []byte
+				var ok bool
+				data, buf, ok = readFileBounded(fc.absPath, 192*1024, buf)
+				if !ok || len(data) == 0 {
+					continue
+				}
+				syms := lang.ExtractSymbols(fc.relPath, strings.Split(string(data), "\n"))
+				for _, s := range syms {
+					sNorm := normalizeSymToken(s.Name)
+					if len(sNorm) < 3 {
+						continue
+					}
+					dist := maxDist + 1
+					if strings.Contains(sNorm, qNorm) || (len(sNorm) >= 5 && strings.Contains(qNorm, sNorm)) {
+						dist = 1
+					} else {
+						d := boundedEditDistance(qNorm, sNorm, maxDist)
+						if d <= maxDist && float64(d)/float64(max(len(qNorm), len(sNorm))) <= 0.34 {
+							dist = d
+						}
+					}
+					if dist <= maxDist {
+						local = append(local, symCand{
+							dist:  dist,
+							entry: fmt.Sprintf("%s:L%d %s %s", fc.relPath, s.StartLine, s.Kind, s.Name),
+						})
+					}
 				}
 			}
-			if dist <= maxDist {
-				entry := fmt.Sprintf("%s:L%d %s %s", fc.relPath, s.StartLine, s.Kind, s.Name)
-				if !seen[entry] {
-					seen[entry] = true
-					hits = append(hits, symCand{dist: dist, entry: entry})
+			if len(local) > 0 {
+				mu.Lock()
+				for _, h := range local {
+					if !seen[h.entry] {
+						seen[h.entry] = true
+						hits = append(hits, h)
+					}
 				}
+				mu.Unlock()
 			}
-		}
+		}()
 	}
+	wg.Wait()
 	sort.Slice(hits, func(i, j int) bool {
 		if hits[i].dist != hits[j].dist {
 			return hits[i].dist < hits[j].dist
