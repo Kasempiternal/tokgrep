@@ -96,7 +96,7 @@ func handle(req rpcRequest) *rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    binPrefix(),
-					"version": "1.2.0",
+					"version": "1.3.0",
 				},
 			},
 		}
@@ -260,7 +260,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 			"pattern", "pat", "query", "regex",
 			"patterns", "queries",
 			"path", "dir", "directory", "root",
-			"mode", "budget_tokens", "max_line_len", "max_scope_lines",
+			"mode", "budget_tokens", "max_line_len", "max_scope_lines", "max_matches",
 			"globs", "exts", "symbols_only", "word_regexp", "context_lines",
 			"fixed", "ignore_case", "case_sensitive", "invert", "invert_match",
 			"hidden", "include_hidden", "include_tests", "include_noise", "allow_root",
@@ -307,6 +307,10 @@ func callTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
+		maxMatches, err := positiveIntArg(args, "max_matches", 0)
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
 		ctxLines, err := nonNegativeIntArg(args, "context_lines", 0)
 		if err != nil {
 			return "error: " + err.Error(), true
@@ -329,6 +333,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 			ExtFilter:     strSliceArg(args, "exts"),
 			BudgetTokens:  budgetTok,
 			MaxLineLen:    maxLineLen,
+			MaxMatches:    maxMatches,
 			MaxScopeLines: maxScopeLines,
 			ContextLines:  ctxLines,
 		}
@@ -505,6 +510,7 @@ func toolSchemas() []map[string]any {
 					"mode":            map[string]any{"type": "string", "enum": []string{"compact", "scope", "files", "count"}},
 					"budget_tokens":   map[string]any{"type": "integer", "description": "Target output token budget (default 1200; 2000 for scope)."},
 					"max_line_len":    map[string]any{"type": "integer", "description": "Max chars per line before centered match window (default 180)."},
+					"max_matches":     map[string]any{"type": "integer", "description": "Optional cap on total matched hits across all files."},
 					"max_scope_lines": map[string]any{"type": "integer", "description": "Max lines per scope block before smart elision (default 55)."},
 					"globs":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"exts":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -530,9 +536,11 @@ func toolSchemas() []map[string]any {
 				"additionalProperties": false,
 				"properties": map[string]any{
 					"pattern":         map[string]any{"type": "string"},
+					"patterns":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional multiple patterns to fetch scopes in one pass."},
 					"path":            pathProp,
 					"budget_tokens":   map[string]any{"type": "integer"},
 					"max_line_len":    map[string]any{"type": "integer"},
+					"max_matches":     map[string]any{"type": "integer"},
 					"max_scope_lines": map[string]any{"type": "integer"},
 					"globs":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"exts":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -547,7 +555,6 @@ func toolSchemas() []map[string]any {
 					"include_noise":   map[string]any{"type": "boolean"},
 					"allow_root":      map[string]any{"type": "boolean"},
 				},
-				"required": []string{"pattern"},
 			},
 		},
 		{
@@ -562,6 +569,7 @@ func toolSchemas() []map[string]any {
 					"mode":            map[string]any{"type": "string", "enum": []string{"compact", "scope", "files"}},
 					"budget_tokens":   map[string]any{"type": "integer"},
 					"max_line_len":    map[string]any{"type": "integer"},
+					"max_matches":     map[string]any{"type": "integer"},
 					"max_scope_lines": map[string]any{"type": "integer"},
 					"globs":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"exts":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},

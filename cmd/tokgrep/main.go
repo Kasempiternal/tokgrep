@@ -16,7 +16,7 @@ import (
 	"github.com/kasempiternal/tokgrep/internal/telemetry"
 )
 
-const version = "1.2.0"
+const version = "1.3.0"
 
 func usage() {
 	fmt.Print(`tokgrep ` + version + ` - Token-mindful, scope-aware agent search engine
@@ -51,6 +51,7 @@ FLAGS (search / scope / sym):
   -C, -A, -B <n>           Context lines around matches (prefer -s for full functions)
   --max-line <chars>       Max chars per line before centered match window (default: 180)
   --max-per-file <n>       Max hits shown per file before overflow note
+  --max-matches <n>        Cap total matched hits across all files
   --max-scope-lines <n>    Max lines per enclosing block before smart elision (default: 55)
   --tests                  Do not demote test files in ranking
   --all, -u                Include noise files (lockfiles, minified, dist, .gitignored)
@@ -253,6 +254,7 @@ func runSearch(rawArgs []string) {
 	}
 	var positional []string
 	budgetSet := false
+	scopeFlagCount := 0
 
 	for i := 0; i < len(args); i++ {
 		raw := args[i]
@@ -284,6 +286,10 @@ func runSearch(rawArgs []string) {
 				_ = inlineVal
 			}
 		case "-s", "--scope":
+			scopeFlagCount++
+			if scopeFlagCount > 1 {
+				fail(`-s/--scope is a boolean mode flag and cannot be repeated (hint: for multiple scope patterns use: tokgrep -s -q "pat1" -q "pat2" <path>)`)
+			}
 			if parseBoolFlag(a, inlineVal, hasInline) {
 				opts.Mode = engine.ModeScope
 			} else if opts.Mode == engine.ModeScope {
@@ -345,6 +351,8 @@ func runSearch(rawArgs []string) {
 			opts.MaxLineLen = parsePositiveInt(a, needVal())
 		case "--max-per-file":
 			opts.MaxPerFile = parsePositiveInt(a, needVal())
+		case "--max-matches":
+			opts.MaxMatches = parsePositiveInt(a, needVal())
 		case "--max-scope-lines":
 			opts.MaxScopeLines = parsePositiveInt(a, needVal())
 		case "--symbols-only":
@@ -360,6 +368,9 @@ func runSearch(rawArgs []string) {
 		case "--no-fallback":
 			opts.NoFallback = parseBoolFlag(a, inlineVal, hasInline)
 		default:
+			if a == "-p" || a == "--path" {
+				fail(fmt.Sprintf("unknown flag %q (hint: pass target paths positionally: tokgrep \"<pattern>\" <path...>)", raw))
+			}
 			if strings.HasPrefix(raw, "-") && len(raw) > 1 {
 				fail(fmt.Sprintf("unknown flag %q (run 'tokgrep --help' for valid flags)", raw))
 			}
@@ -389,6 +400,9 @@ func runSearch(rawArgs []string) {
 	res, err := engine.Search(opts)
 	if err != nil {
 		fail(err.Error())
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintln(os.Stderr, "tokgrep warn:", w)
 	}
 
 	out := budget.FormatResult(res, opts)

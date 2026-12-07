@@ -44,8 +44,20 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 	}
 
 	verOut, err := exec.Command(bin, "-v").CombinedOutput()
-	if err != nil || !strings.HasPrefix(string(verOut), "tokgrep 1.2.") {
-		t.Fatalf("expected version from bare -v, got err=%v out=%q", err, string(verOut))
+	if err != nil || !strings.HasPrefix(string(verOut), "tokgrep "+version) {
+		t.Fatalf("expected version %q from bare -v, got err=%v out=%q", version, err, string(verOut))
+	}
+	// Actionable hints for -p and repeated -s, plus --max-matches support
+	if pOut, pErr := exec.Command(bin, "-p", repoRoot, "ServeStdio").CombinedOutput(); pErr == nil || !strings.Contains(string(pOut), "pass target paths positionally") {
+		t.Fatalf("expected actionable -p hint, got err=%v out=%q", pErr, string(pOut))
+	}
+	if sOut, sErr := exec.Command(bin, "-s", "ServeStdio", "-s", "MissingPat", repoRoot).CombinedOutput(); sErr == nil || !strings.Contains(string(sOut), "-s -q") {
+		t.Fatalf("expected actionable repeated -s hint, got err=%v out=%q", sErr, string(sOut))
+	}
+	mmCmd := exec.Command(bin, "--max-matches", "2", "func", filepath.Join(repoRoot, "internal/mcp"))
+	mmCmd.Env = append(mmCmd.Environ(), "TOKGREP_NO_TELEMETRY=1")
+	if mmOut, mmErr := mmCmd.CombinedOutput(); mmErr != nil || !strings.Contains(string(mmOut), "2 hits") && strings.Count(strings.TrimSpace(string(mmOut)), "\n") > 2 {
+		t.Fatalf("expected --max-matches 2 to cap hits, got err=%v out=%q", mmErr, string(mmOut))
 	}
 	invFile := filepath.Join(t.TempDir(), "sample.txt")
 	_ = os.WriteFile(invFile, []byte("alpha\nbeta\n"), 0644)
