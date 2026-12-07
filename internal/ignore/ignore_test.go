@@ -47,3 +47,41 @@ func TestGitignoreLeadingSlashAnchorsToRootOnly(t *testing.T) {
 		t.Fatal("expected negated keep.tmp NOT to be skipped")
 	}
 }
+
+func TestAncestorGitignoreAndBundleSuffixes(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	gi := "build-archive/\nPackages/\n!apps/ios/*/Packages/\n**/generated/**\n"
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(gi), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(repo, "apps", "ios", "Yaybo")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(sub, false, false)
+
+	// Inherited root .gitignore must skip build-archive/ and respect negated !apps/ios/*/Packages/
+	if !m.ShouldSkipDir("build-archive", "build-archive") {
+		t.Fatal("expected ancestor gitignore to skip build-archive/")
+	}
+	if m.ShouldSkipDir("Packages", "Packages") {
+		t.Fatal("expected negated !apps/ios/*/Packages/ to keep Packages/")
+	}
+	if !m.ShouldSkipFileName("a/generated/foo.swift", "foo.swift") {
+		t.Fatal("expected **/generated/** glob to skip nested generated file")
+	}
+	for _, bundle := range []string{"App.xcarchive", "Test-1.xcresult", "Kit.xcframework", "App.app.dSYM"} {
+		if !m.ShouldSkipDir(bundle, bundle) {
+			t.Fatalf("expected Apple bundle dir %s to be skipped", bundle)
+		}
+	}
+	for _, extFile := range []string{"voice.m4a", "icon.heic", "release.ipa", "scene.usdz", "model.blend"} {
+		if !m.ShouldSkipFileName(extFile, extFile) {
+			t.Fatalf("expected media/binary asset %s to be skipped", extFile)
+		}
+	}
+}
