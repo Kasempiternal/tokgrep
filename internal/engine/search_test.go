@@ -1,8 +1,11 @@
 package engine_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -360,5 +363,143 @@ func TestV12LeanMicroInvertHiddenJsonlAndSymbolHints(t *testing.T) {
 	}
 	if typoRes.Fallback == nil || typoRes.Fallback.Stage != "symbol_suggestion" || !strings.Contains(strings.Join(typoRes.Fallback.Paths, "\n"), "RefreshSession") {
 		t.Fatalf("expected symbol_suggestion fallback for RefreshSesion, got %+v", typoRes.Fallback)
+	}
+}
+
+func TestASTPrefilterAndJumpScanBitExactParity(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	_ = os.WriteFile(filepath.Join(dir, "src", "unicode.txt"), []byte("café_token = 42\nALPHA_123 beta_456\nfunc   makeWidget()\nBAR\nbar\nFOO\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "src", "emptyline.txt"), []byte("\n"), 0644)
+
+	cases := []struct {
+		patterns      []string
+		ignoreCase    bool
+		caseSensitive bool
+		wordRegexp    bool
+		fixed         bool
+	}{
+		{patterns: []string{"RefreshSession|compute_invoice|refreshTelemetry"}},
+		{patterns: []string{`RefreshSession\|compute_invoice`}},
+		{patterns: []string{`func\s+make\w*`}},
+		{patterns: []string{`(Refresh|revoke)_?(Session|session)`}},
+		{patterns: []string{"refreshsession|COMPUTE_INVOICE"}, ignoreCase: true},
+		{patterns: []string{"refreshsession"}, caseSensitive: true},
+		{patterns: []string{"token|subtotal"}, wordRegexp: true},
+		{patterns: []string{`[A-Z]+_[0-9]+`}},
+		{patterns: []string{`foo?|ALPHA_123`}},
+		{patterns: []string{`café_token`}},
+		{patterns: []string{`(?i)tokenManager`}},
+		{patterns: []string{"RefreshSession", "compute_invoice", "makeWidget"}},
+		{patterns: []string{"Refresh|RefreshSession"}},
+		{patterns: []string{"RefreshSession|Refresh"}},
+		{patterns: []string{"alpha.123|compute.invoice"}},
+		{patterns: []string{"capacity-data-export|config.handler|metrics-worker-export"}},
+		{patterns: []string{"foo|(?-i)bar"}},
+		{patterns: []string{"^$"}},
+		{patterns: []string{"[unclosed_bracket"}},
+		{patterns: []string{"amount * 1.0"}, fixed: true},
+	}
+
+	// Collect searchable files once using an unconstrained match-all baseline
+	allFiles := []string{"src/auth.go", "src/service.py", "src/view.swift", "docs/ARCHITECTURE.md", "tests/auth_test.go", "src/longline.ts", "src/unicode.txt", "src/emptyline.txt"}
+	fileLines := make(map[string][]string, len(allFiles))
+	for _, rel := range allFiles {
+		raw, err := os.ReadFile(filepath.Join(dir, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(raw), "\n")
+		if len(lines) > 0 && lines[len(lines)-1] == "" && len(raw) > 0 && raw[len(raw)-1] == '\n' {
+			lines = lines[:len(lines)-1]
+		}
+		fileLines[rel] = lines
+	}
+
+	for _, tc := range cases {
+		res, err := engine.Search(engine.Options{
+			Patterns:      tc.patterns,
+			Paths:         []string{dir},
+			Mode:          engine.ModeCompact,
+			IgnoreCase:    tc.ignoreCase,
+			CaseSensitive: tc.caseSensitive,
+			WordRegexp:    tc.wordRegexp,
+			FixedStrings:  tc.fixed,
+			NoFallback:    true,
+		})
+		if err != nil {
+			t.Fatalf("Search(%v) failed: %v", tc.patterns, err)
+		}
+
+		// Independent brute-force regexp oracle
+		var resList []*regexp.Regexp
+		for _, p := range tc.patterns {
+			ci := tc.ignoreCase || (!tc.caseSensitive && p == strings.ToLower(p))
+			expr := engine.NormalizeRegex(p)
+			if tc.fixed {
+				expr = regexp.QuoteMeta(p)
+			}
+			if tc.wordRegexp {
+				expr = `\b(?:` + expr + `)\b`
+			}
+			if ci {
+				expr = "(?i)" + expr
+			}
+			re, rerr := regexp.Compile(expr)
+			if rerr != nil {
+				esc := regexp.QuoteMeta(p)
+				if tc.wordRegexp {
+					esc = `\b(?:` + esc + `)\b`
+				}
+				if ci {
+					esc = "(?i)" + esc
+				}
+				re = regexp.MustCompile(esc)
+			}
+			resList = append(resList, re)
+		}
+		var expected []string
+		for _, rel := range allFiles {
+			for idx, line := range fileLines[rel] {
+				for qi, re := range resList {
+					if loc := re.FindStringIndex(line); loc != nil {
+						expected = append(expected, fmt.Sprintf("%s:%d:%d:%d:%d", rel, idx+1, loc[0], loc[1], qi))
+						break
+					}
+				}
+			}
+		}
+		var got []string
+		for _, f := range res.Files {
+			for _, m := range f.Matches {
+				got = append(got, fmt.Sprintf("%s:%d:%d:%d:%d", f.RelPath, m.LineNum, m.Col, m.MatchEnd, m.QueryIndex))
+			}
+		}
+		sort.Strings(expected)
+		sort.Strings(got)
+		if strings.Join(expected, "\n") != strings.Join(got, "\n") {
+			t.Fatalf("parity mismatch for %v (ci=%v cs=%v w=%v fixed=%v):\nexpected:\n%s\ngot:\n%s",
+				tc.patterns, tc.ignoreCase, tc.caseSensitive, tc.wordRegexp, tc.fixed, strings.Join(expected, "\n"), strings.Join(got, "\n"))
+		}
+	}
+}
+
+func TestMultiPathSkipsMissingAndCapsMaxMatches(t *testing.T) {
+	dir := setupFixtureRepo(t)
+	missing := filepath.Join(dir, "does_not_exist_dir")
+
+	res, err := engine.Search(engine.Options{
+		Patterns:   []string{"RefreshSession|compute_invoice"},
+		Paths:      []string{filepath.Join(dir, "src"), missing},
+		MaxMatches: 2,
+	})
+	if err != nil {
+		t.Fatalf("expected valid path to succeed despite missing sibling, got err=%v", err)
+	}
+	if len(res.Warnings) != 1 || res.TotalMatches != 2 {
+		t.Fatalf("expected 1 warning and 2 capped matches, got warnings=%v total=%d", res.Warnings, res.TotalMatches)
+	}
+
+	if _, err := engine.Search(engine.Options{Patterns: []string{"x"}, Paths: []string{missing}}); err == nil {
+		t.Fatal("expected error when zero supplied paths exist")
 	}
 }

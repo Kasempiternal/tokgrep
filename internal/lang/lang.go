@@ -177,6 +177,11 @@ func cleanSignature(line string) string {
 	return strings.ToValidUTF8(s, "")
 }
 
+// HasSymbols reports whether the language detector has symbol patterns for path.
+func HasSymbols(path string) bool {
+	return len(patternsFor(Detect(path).Name)) > 0
+}
+
 // ExtractSymbols parses structural definitions and computes exact StartLine..EndLine ranges.
 func ExtractSymbols(path string, lines []string) []Symbol {
 	spec := Detect(path)

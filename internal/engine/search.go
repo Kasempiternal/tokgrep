@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"runtime"
 	"sort"
 	"strings"
@@ -48,6 +49,7 @@ type Options struct {
 	BudgetTokens  int
 	MaxLineLen    int
 	MaxPerFile    int
+	MaxMatches    int
 	MaxScopeLines int
 	ContextLines  int
 	BeforeLines   int
@@ -97,6 +99,7 @@ type Result struct {
 	RawGrepBytes int           `json:"raw_grep_bytes"`
 	Files        []FileResult  `json:"files"`
 	Fallback     *FallbackHint `json:"fallback,omitempty"`
+	Warnings     []string      `json:"warnings,omitempty"`
 }
 
 type compiledQuery struct {
@@ -104,8 +107,13 @@ type compiledQuery struct {
 	normalized string
 	re         *regexp.Regexp
 	literal    []byte
-	literalCI  []byte   // lowercased ASCII bytes for zero-alloc SIMD prefilter
-	requiredCI [][]byte // required lowercased ASCII substrings (all must match)
+	literalCI  []byte     // lowercased ASCII bytes for zero-alloc SIMD prefilter
+	required   [][]byte   // case-sensitive required substrings (all must match)
+	requiredCI [][]byte   // case-insensitive lowercased ASCII required substrings (all must match)
+	anyOfConj  [][][]byte // case-sensitive DNF alternation witnesses: at least one branch must match ALL its literals
+	anyOfConjCI [][][]byte // case-insensitive DNF alternation witnesses
+	exactAlt   [][]byte   // non-nil when query is a pure literal alternation (a|b|c) with !wordRegexp -> bypasses Go regexp completely!
+	wordRegexp bool
 	asciiCI    bool
 }
 
@@ -159,8 +167,230 @@ func isPureLiteral(s string) bool {
 	return len(s) > 0
 }
 
+type astPrefilter struct {
+	required  [][]byte
+	anyOfConj [][][]byte
+	exactAlt  [][]byte // populated ONLY when the entire node is a pure literal alternation (no regex ops)
+	isExact   bool     // true when node is a pure literal
+}
+
+func runesToLiteralBytes(runes []rune, foldASCII bool) ([]byte, bool) {
+	if len(runes) == 0 {
+		return nil, false
+	}
+	if !foldASCII {
+		return []byte(string(runes)), true
+	}
+	out := make([]byte, len(runes))
+	for i, r := range runes {
+		if r >= 0x80 {
+			return nil, false
+		}
+		if r >= 'A' && r <= 'Z' {
+			r += 32
+		}
+		out[i] = byte(r)
+	}
+	return out, true
+}
+
+func dedupeSortByLenDesc(list [][]byte) [][]byte {
+	if len(list) <= 1 {
+		return list
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([][]byte, 0, len(list))
+	for _, b := range list {
+		if len(b) == 0 {
+			continue
+		}
+		k := string(b)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, b)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) > len(out[j])
+		}
+		return bytes.Compare(out[i], out[j]) < 0
+	})
+	return out
+}
+
+// unfactorLiterals reverses regexp/syntax's prefix/suffix factoring (e.g. `c(?:apacity|ristina)` -> `capacity|cristina`)
+// so extractASTPrefilter preserves full multi-byte branch witnesses instead of single-byte prefixes like "c".
+func unfactorLiterals(node *syntax.Regexp) *syntax.Regexp {
+	if node == nil {
+		return nil
+	}
+	if len(node.Sub) > 0 {
+		cp := *node
+		cp.Sub = make([]*syntax.Regexp, len(node.Sub))
+		for i, s := range node.Sub {
+			cp.Sub[i] = unfactorLiterals(s)
+		}
+		node = &cp
+	}
+	if node.Op != syntax.OpConcat || len(node.Sub) < 2 {
+		return node
+	}
+
+	// Merge adjacent OpLiterals with matching FoldCase flags first.
+	merged := make([]*syntax.Regexp, 0, len(node.Sub))
+	for _, s := range node.Sub {
+		if s.Op == syntax.OpLiteral && len(merged) > 0 && merged[len(merged)-1].Op == syntax.OpLiteral &&
+			(merged[len(merged)-1].Flags&syntax.FoldCase) == (s.Flags&syntax.FoldCase) {
+			prev := *merged[len(merged)-1]
+			prev.Rune = append(append([]rune(nil), prev.Rune...), s.Rune...)
+			merged[len(merged)-1] = &prev
+			continue
+		}
+		merged = append(merged, s)
+	}
+	node.Sub = merged
+
+	// Distribute OpLiteral prefix/suffix across an adjacent OpAlternate when branch count stays bounded.
+	const maxDist = 24
+	for i := 0; i+1 < len(node.Sub); i++ {
+		if node.Sub[i].Op == syntax.OpLiteral && node.Sub[i+1].Op == syntax.OpAlternate && len(node.Sub[i+1].Sub) <= maxDist {
+			lit := node.Sub[i]
+			alt := node.Sub[i+1]
+			newSubs := make([]*syntax.Regexp, len(alt.Sub))
+			for j, b := range alt.Sub {
+				c := &syntax.Regexp{Op: syntax.OpConcat, Flags: node.Flags, Sub: []*syntax.Regexp{lit, b}}
+				newSubs[j] = unfactorLiterals(c)
+			}
+			distAlt := &syntax.Regexp{Op: syntax.OpAlternate, Flags: alt.Flags, Sub: newSubs}
+			next := make([]*syntax.Regexp, 0, len(node.Sub)-1)
+			next = append(next, node.Sub[:i]...)
+			next = append(next, distAlt)
+			next = append(next, node.Sub[i+2:]...)
+			if len(next) == 1 {
+				return next[0]
+			}
+			return unfactorLiterals(&syntax.Regexp{Op: syntax.OpConcat, Flags: node.Flags, Sub: next})
+		}
+		if node.Sub[i].Op == syntax.OpAlternate && node.Sub[i+1].Op == syntax.OpLiteral && len(node.Sub[i].Sub) <= maxDist {
+			alt := node.Sub[i]
+			lit := node.Sub[i+1]
+			newSubs := make([]*syntax.Regexp, len(alt.Sub))
+			for j, b := range alt.Sub {
+				c := &syntax.Regexp{Op: syntax.OpConcat, Flags: node.Flags, Sub: []*syntax.Regexp{b, lit}}
+				newSubs[j] = unfactorLiterals(c)
+			}
+			distAlt := &syntax.Regexp{Op: syntax.OpAlternate, Flags: alt.Flags, Sub: newSubs}
+			next := make([]*syntax.Regexp, 0, len(node.Sub)-1)
+			next = append(next, node.Sub[:i]...)
+			next = append(next, distAlt)
+			next = append(next, node.Sub[i+2:]...)
+			if len(next) == 1 {
+				return next[0]
+			}
+			return unfactorLiterals(&syntax.Regexp{Op: syntax.OpConcat, Flags: node.Flags, Sub: next})
+		}
+	}
+	return node
+}
+
+// extractASTPrefilter extracts sound required (AND) and DNF alternation (OR of ANDs) literal witnesses from a parsed regex AST.
+// Soundness invariant: every byte slice matching node must satisfy all `required` and (if non-empty) at least one branch of `anyOfConj`.
+func extractASTPrefilter(node *syntax.Regexp, globalCI bool) astPrefilter {
+	if node == nil {
+		return astPrefilter{}
+	}
+	switch node.Op {
+	case syntax.OpLiteral:
+		nodeFold := node.Flags&syntax.FoldCase != 0
+		if !globalCI && nodeFold {
+			return astPrefilter{}
+		}
+		if b, ok := runesToLiteralBytes(node.Rune, globalCI); ok && len(b) > 0 {
+			// When inline (?-i) disables folding inside a globalCI query, lowercased b is still a sound prefilter
+			// superset, but isExact must stay false so exactAlt never bypasses q.re's case-sensitive check.
+			return astPrefilter{required: [][]byte{b}, isExact: nodeFold == globalCI}
+		}
+		return astPrefilter{}
+	case syntax.OpCapture:
+		if len(node.Sub) == 1 {
+			return extractASTPrefilter(node.Sub[0], globalCI)
+		}
+	case syntax.OpPlus:
+		if len(node.Sub) == 1 {
+			sp := extractASTPrefilter(node.Sub[0], globalCI)
+			sp.isExact = false
+			sp.exactAlt = nil
+			return sp
+		}
+	case syntax.OpRepeat:
+		if node.Min >= 1 && len(node.Sub) == 1 {
+			sp := extractASTPrefilter(node.Sub[0], globalCI)
+			sp.isExact = false
+			sp.exactAlt = nil
+			return sp
+		}
+	case syntax.OpConcat:
+		var reqs [][]byte
+		var bestAny [][][]byte
+		for _, sub := range node.Sub {
+			sp := extractASTPrefilter(sub, globalCI)
+			if len(sp.required) > 0 {
+				reqs = append(reqs, sp.required...)
+			}
+			if len(sp.anyOfConj) > 0 && (len(bestAny) == 0 || len(sp.anyOfConj) < len(bestAny)) {
+				bestAny = sp.anyOfConj
+			}
+		}
+		return astPrefilter{
+			required:  dedupeSortByLenDesc(reqs),
+			anyOfConj: bestAny,
+		}
+	case syntax.OpAlternate:
+		const maxBranches = 24
+		var branches [][][]byte
+		var exactBranches [][]byte
+		allExact := true
+		for _, sub := range node.Sub {
+			sp := extractASTPrefilter(sub, globalCI)
+			if len(sp.anyOfConj) > 0 {
+				// Preserve full DNF conjunctions (combining any sibling required literals onto each branch).
+				for _, b := range sp.anyOfConj {
+					merged := make([][]byte, 0, len(b)+len(sp.required))
+					merged = append(merged, b...)
+					merged = append(merged, sp.required...)
+					branches = append(branches, dedupeSortByLenDesc(merged))
+				}
+				if len(sp.required) == 0 && len(sp.exactAlt) > 0 {
+					exactBranches = append(exactBranches, sp.exactAlt...)
+				} else {
+					allExact = false
+				}
+			} else if len(sp.required) > 0 {
+				branches = append(branches, dedupeSortByLenDesc(sp.required))
+				if sp.isExact && len(sp.required) == 1 {
+					exactBranches = append(exactBranches, sp.required[0])
+				} else {
+					allExact = false
+				}
+			} else {
+				return astPrefilter{}
+			}
+			if len(branches) > maxBranches {
+				return astPrefilter{}
+			}
+		}
+		var outExact [][]byte
+		if allExact && len(exactBranches) > 0 {
+			outExact = exactBranches
+		}
+		return astPrefilter{anyOfConj: branches, exactAlt: outExact}
+	}
+	return astPrefilter{}
+}
+
 func compileQuery(pat string, fixed, wordRegexp, caseSensitive, ignoreCase bool) (*compiledQuery, error) {
-	cq := &compiledQuery{raw: pat}
+	cq := &compiledQuery{raw: pat, wordRegexp: wordRegexp}
 	ci := ignoreCase || (!caseSensitive && !hasUpper(pat))
 
 	if fixed {
@@ -179,6 +409,27 @@ func compileQuery(pat string, fixed, wordRegexp, caseSensitive, ignoreCase bool)
 			} else if isASCII(cq.normalized) {
 				cq.literalCI = []byte(strings.ToLower(cq.normalized))
 				cq.asciiCI = true
+			}
+		} else {
+			astExpr := cq.normalized
+			if ci {
+				astExpr = "(?i)" + astExpr
+			}
+			if parsed, perr := syntax.Parse(astExpr, syntax.Perl); perr == nil {
+				plan := extractASTPrefilter(unfactorLiterals(parsed.Simplify()), ci)
+				if ci {
+					if len(plan.required) > 0 || len(plan.anyOfConj) > 0 {
+						cq.requiredCI = plan.required
+						cq.anyOfConjCI = plan.anyOfConj
+						cq.asciiCI = true
+					}
+				} else {
+					cq.required = plan.required
+					cq.anyOfConj = plan.anyOfConj
+				}
+				if !wordRegexp && len(plan.exactAlt) > 0 {
+					cq.exactAlt = plan.exactAlt
+				}
 			}
 		}
 	}
@@ -206,87 +457,72 @@ func compileQuery(pat string, fixed, wordRegexp, caseSensitive, ignoreCase bool)
 		if err != nil {
 			return nil, fmt.Errorf("invalid pattern %q: %w", pat, err)
 		}
+		cq.required = nil
+		cq.requiredCI = nil
+		cq.anyOfConj = nil
+		cq.anyOfConjCI = nil
+		cq.exactAlt = nil
+		if !ci {
+			cq.literal = []byte(pat)
+		} else if isASCII(pat) {
+			cq.literalCI = []byte(strings.ToLower(pat))
+			cq.asciiCI = true
+		}
 	}
 	cq.re = re
 	return cq, nil
 }
 
-// containsASCIIFold performs zero-allocation case-insensitive ASCII substring search.
-// Uses ARM64 NEON-accelerated bytes.IndexByte to jump directly to candidate bytes.
-func containsASCIIFold(haystack, needleLower []byte) bool {
-	nlen := len(needleLower)
-	if nlen == 0 {
-		return true
+// asciiByteRank ranks ASCII bytes from rarest (low) to most frequent (high) in code & JSON.
+// Non-letter symbols like '-', '_', '.' skip uppercase folding too (single SIMD bytes.IndexByte!).
+var asciiByteRank = func() [256]uint8 {
+	var t [256]uint8
+	for i := range t {
+		t[i] = 40
 	}
-	hlen := len(haystack)
-	if hlen < nlen {
-		return false
+	rare := map[byte]uint8{
+		'z': 4, 'q': 5, 'x': 6, 'j': 7, '~': 3, '`': 3, '^': 3, '|': 8,
+		'@': 9, '#': 10, '$': 11, '%': 12, '&': 13, '!': 14, '?': 15,
+		'k': 16, 'v': 17, 'w': 18, 'y': 19, 'b': 20, 'f': 22, 'g': 23,
+		'-': 12, '_': 18, '.': 21, '/': 25,
+		'p': 28, 'm': 29, 'u': 31, 'h': 32, 'd': 35, 'c': 38, 'l': 42,
+		'r': 48, 's': 52, 'n': 54, 'i': 56, 'o': 58, 'a': 60, 't': 64, 'e': 70,
+		' ': 90, '"': 85, ':': 80, ',': 78,
 	}
-	firstLo := needleLower[0]
-	firstHi := firstLo
-	if firstLo >= 'a' && firstLo <= 'z' {
-		firstHi = firstLo - 32
+	for b, r := range rare {
+		t[b] = r
+		if b >= 'a' && b <= 'z' {
+			t[b-32] = r
+		}
 	}
+	return t
+}()
 
-	limit := hlen - nlen + 1
-	if firstLo == firstHi {
-		// Non-letter first byte (e.g. '_', '/', '.'): pure bytes.IndexByte jump!
-		for i := 0; i < limit; {
-			idx := bytes.IndexByte(haystack[i:limit], firstLo)
-			if idx < 0 {
-				return false
-			}
-			pos := i + idx
-			if matchFoldAt(haystack[pos:pos+nlen], needleLower) {
-				return true
-			}
-			i = pos + 1
-		}
-		return false
+func rarestByteOffset(needleLower []byte) int {
+	bestIdx := 0
+	bestRank := uint16(asciiByteRank[needleLower[0]])
+	if needleLower[0] >= 'a' && needleLower[0] <= 'z' {
+		bestRank += 12 // letters need 2 IndexByte scans (lo+hi); non-letters need only 1!
 	}
-
-	// Letter first byte: jump to nearest lowercase or uppercase hit via SIMD IndexByte
-	nextLo := bytes.IndexByte(haystack[:limit], firstLo)
-	nextHi := bytes.IndexByte(haystack[:limit], firstHi)
-	for {
-		var pos int
-		if nextLo < 0 && nextHi < 0 {
-			return false
-		} else if nextLo < 0 {
-			pos = nextHi
-		} else if nextHi < 0 {
-			pos = nextLo
-		} else if nextLo < nextHi {
-			pos = nextLo
-		} else {
-			pos = nextHi
+	for i := 1; i < len(needleLower); i++ {
+		c := needleLower[i]
+		r := uint16(asciiByteRank[c])
+		if c >= 'a' && c <= 'z' {
+			r += 12
 		}
-		if matchFoldAt(haystack[pos:pos+nlen], needleLower) {
-			return true
-		}
-		after := pos + 1
-		if after >= limit {
-			return false
-		}
-		if pos == nextLo {
-			if idx := bytes.IndexByte(haystack[after:limit], firstLo); idx >= 0 {
-				nextLo = after + idx
-			} else {
-				nextLo = -1
-			}
-		}
-		if pos == nextHi {
-			if idx := bytes.IndexByte(haystack[after:limit], firstHi); idx >= 0 {
-				nextHi = after + idx
-			} else {
-				nextHi = -1
-			}
+		if r < bestRank {
+			bestRank = r
+			bestIdx = i
 		}
 	}
+	return bestIdx
 }
 
-func matchFoldAt(slice, needleLower []byte) bool {
-	for i := 1; i < len(needleLower); i++ {
+func matchFoldFull(slice, needleLower []byte, skipIdx int) bool {
+	for i := 0; i < len(needleLower); i++ {
+		if i == skipIdx {
+			continue
+		}
 		c := slice[i]
 		if c >= 'A' && c <= 'Z' {
 			c += 32
@@ -298,34 +534,363 @@ func matchFoldAt(slice, needleLower []byte) bool {
 	return true
 }
 
-func fastPrefilter(data []byte, queries []*compiledQuery) bool {
-	for _, q := range queries {
-		if len(q.requiredCI) > 0 {
-			allPresent := true
-			for _, req := range q.requiredCI {
-				if !containsASCIIFold(data, req) {
-					allPresent = false
+// indexASCIIFold returns the byte offset of the first case-insensitive ASCII occurrence, or -1.
+// Anchors on the rarest byte in needleLower using ARM64 NEON-accelerated bytes.IndexByte.
+func indexASCIIFold(haystack, needleLower []byte) int {
+	nlen := len(needleLower)
+	if nlen == 0 {
+		return 0
+	}
+	hlen := len(haystack)
+	if hlen < nlen {
+		return -1
+	}
+	rareIdx := rarestByteOffset(needleLower)
+	rareLo := needleLower[rareIdx]
+	rareHi := rareLo
+	if rareLo >= 'a' && rareLo <= 'z' {
+		rareHi = rareLo - 32
+	}
+
+	// Valid anchor positions in haystack are [rareIdx, hlen - nlen + rareIdx + 1)
+	startOff := rareIdx
+	endOff := hlen - nlen + rareIdx + 1
+
+	if rareLo == rareHi {
+		for i := startOff; i < endOff; {
+			idx := bytes.IndexByte(haystack[i:endOff], rareLo)
+			if idx < 0 {
+				return -1
+			}
+			pos := i + idx
+			cand := pos - rareIdx
+			if matchFoldFull(haystack[cand:cand+nlen], needleLower, rareIdx) {
+				return cand
+			}
+			i = pos + 1
+		}
+		return -1
+	}
+
+	nextLo := bytes.IndexByte(haystack[startOff:endOff], rareLo)
+	if nextLo >= 0 {
+		nextLo += startOff
+	}
+	nextHi := bytes.IndexByte(haystack[startOff:endOff], rareHi)
+	if nextHi >= 0 {
+		nextHi += startOff
+	}
+	for {
+		var pos int
+		if nextLo < 0 && nextHi < 0 {
+			return -1
+		} else if nextLo < 0 {
+			pos = nextHi
+		} else if nextHi < 0 {
+			pos = nextLo
+		} else if nextLo < nextHi {
+			pos = nextLo
+		} else {
+			pos = nextHi
+		}
+		cand := pos - rareIdx
+		if matchFoldFull(haystack[cand:cand+nlen], needleLower, rareIdx) {
+			return cand
+		}
+		after := pos + 1
+		if after >= endOff {
+			return -1
+		}
+		if pos == nextLo {
+			if idx := bytes.IndexByte(haystack[after:endOff], rareLo); idx >= 0 {
+				nextLo = after + idx
+			} else {
+				nextLo = -1
+			}
+		}
+		if pos == nextHi {
+			if idx := bytes.IndexByte(haystack[after:endOff], rareHi); idx >= 0 {
+				nextHi = after + idx
+			} else {
+				nextHi = -1
+			}
+		}
+	}
+}
+
+func containsASCIIFold(haystack, needleLower []byte) bool {
+	return indexASCIIFold(haystack, needleLower) >= 0
+}
+
+func queryPrefilterMatch(data []byte, q *compiledQuery) bool {
+	if q.literal != nil {
+		return bytes.Contains(data, q.literal)
+	}
+	if q.literalCI != nil {
+		return containsASCIIFold(data, q.literalCI)
+	}
+	if len(q.required) > 0 {
+		for _, req := range q.required {
+			if !bytes.Contains(data, req) {
+				return false
+			}
+		}
+	}
+	if len(q.requiredCI) > 0 {
+		for _, req := range q.requiredCI {
+			if !containsASCIIFold(data, req) {
+				return false
+			}
+		}
+	}
+	if len(q.anyOfConj) > 0 {
+		matchedBranch := false
+		for _, branch := range q.anyOfConj {
+			allHit := true
+			for _, lit := range branch {
+				if !bytes.Contains(data, lit) {
+					allHit = false
 					break
 				}
 			}
-			if allPresent {
-				return true
+			if allHit {
+				matchedBranch = true
+				break
 			}
-			continue
 		}
+		if !matchedBranch {
+			return false
+		}
+	}
+	if len(q.anyOfConjCI) > 0 {
+		matchedBranch := false
+		for _, branch := range q.anyOfConjCI {
+			allHit := true
+			for _, lit := range branch {
+				if !containsASCIIFold(data, lit) {
+					allHit = false
+					break
+				}
+			}
+			if allHit {
+				matchedBranch = true
+				break
+			}
+		}
+		if !matchedBranch {
+			return false
+		}
+	}
+	return true
+}
+
+// findQueryMatchInLine returns [start, end] matching Go leftmost-first regexp semantics,
+// bypassing Go's NFA regexp engine completely for pure literals and pure-literal alternations.
+func findQueryMatchInLine(lineBytes []byte, q *compiledQuery) []int {
+	if !q.wordRegexp {
 		if q.literal != nil {
-			if bytes.Contains(data, q.literal) {
-				return true
+			if idx := bytes.Index(lineBytes, q.literal); idx >= 0 {
+				return []int{idx, idx + len(q.literal)}
 			}
-		} else if q.asciiCI {
-			if containsASCIIFold(data, q.literalCI) {
-				return true
+			return nil
+		}
+		if q.literalCI != nil {
+			if idx := indexASCIIFold(lineBytes, q.literalCI); idx >= 0 {
+				return []int{idx, idx + len(q.literalCI)}
 			}
-		} else {
+			return nil
+		}
+		if len(q.exactAlt) > 0 {
+			bestStart, bestEnd := -1, -1
+			for _, alt := range q.exactAlt {
+				var idx int
+				if q.asciiCI {
+					idx = indexASCIIFold(lineBytes, alt)
+				} else {
+					idx = bytes.Index(lineBytes, alt)
+				}
+				if idx >= 0 && (bestStart < 0 || idx < bestStart) {
+					bestStart = idx
+					bestEnd = idx + len(alt)
+				}
+			}
+			if bestStart >= 0 {
+				return []int{bestStart, bestEnd}
+			}
+			return nil
+		}
+	}
+	return q.re.FindIndex(lineBytes)
+}
+
+func fastPrefilter(data []byte, queries []*compiledQuery) bool {
+	for _, q := range queries {
+		if queryPrefilterMatch(data, q) {
 			return true
 		}
 	}
 	return false
+}
+
+type jumpWitness struct {
+	needle []byte
+	ci     bool
+}
+
+// buildJumpWitnesses returns a complete covering set of literal witnesses across all queries.
+// Returns (witnesses, true) iff every line matching ANY query is guaranteed to contain at least one witness.
+func buildJumpWitnesses(queries []*compiledQuery) ([]jumpWitness, bool) {
+	var out []jumpWitness
+	seen := make(map[string]bool)
+	add := func(b []byte, ci bool) {
+		if len(b) == 0 {
+			return
+		}
+		key := "0:" + string(b)
+		if ci {
+			key = "1:" + string(b)
+		}
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, jumpWitness{needle: b, ci: ci})
+		}
+	}
+	for _, q := range queries {
+		switch {
+		case q.literal != nil:
+			add(q.literal, false)
+		case q.literalCI != nil:
+			add(q.literalCI, true)
+		case len(q.required) > 0:
+			add(q.required[0], false)
+		case len(q.requiredCI) > 0:
+			add(q.requiredCI[0], true)
+		case len(q.anyOfConj) > 0:
+			for _, branch := range q.anyOfConj {
+				// branch is sorted longest-first, so branch[0] is the rarest/longest witness
+				add(branch[0], false)
+			}
+		case len(q.anyOfConjCI) > 0:
+			for _, branch := range q.anyOfConjCI {
+				add(branch[0], true)
+			}
+		default:
+			return nil, false
+		}
+	}
+	if len(out) == 0 || len(out) > 32 {
+		return nil, false
+	}
+	return out, true
+}
+
+// scanMatchingLinesBytes scans data []byte with zero whole-file string copy or split.
+// When witnesses cover all queries, jumps directly between SIMD witness hits across the file.
+func scanMatchingLinesBytes(data []byte, relPath string, queries []*compiledQuery, witnesses []jumpWitness, canJump bool) ([]Match, int) {
+	if len(data) == 0 {
+		return nil, 0
+	}
+	effectiveLen := len(data)
+	if data[effectiveLen-1] == '\n' {
+		effectiveLen--
+	}
+	body := data[:effectiveLen]
+
+	var matches []Match
+	rawBytes := 0
+
+	evalLine := func(lineBytes []byte, lineNum int) {
+		for qi, q := range queries {
+			if !queryPrefilterMatch(lineBytes, q) {
+				continue
+			}
+			loc := findQueryMatchInLine(lineBytes, q)
+			if loc != nil {
+				lineStr := string(lineBytes)
+				matches = append(matches, Match{
+					LineNum:    lineNum,
+					Col:        loc[0],
+					MatchEnd:   loc[1],
+					Text:       lineStr,
+					WholeWord:  isWholeWord(lineStr, loc[0], loc[1]),
+					QueryIndex: qi,
+				})
+				rawBytes += len(relPath) + 7 + len(lineBytes)
+				break
+			}
+		}
+	}
+
+	if canJump && len(witnesses) > 0 {
+		nextPos := make([]int, len(witnesses))
+		for i, w := range witnesses {
+			if w.ci {
+				nextPos[i] = indexASCIIFold(body, w.needle)
+			} else {
+				nextPos[i] = bytes.Index(body, w.needle)
+			}
+		}
+		curOff := 0
+		countedUpTo := 0
+		lineNum := 1
+		for curOff < effectiveLen {
+			best := -1
+			for i, w := range witnesses {
+				p := nextPos[i]
+				if p >= 0 && p < curOff {
+					var rel int
+					if w.ci {
+						rel = indexASCIIFold(body[curOff:], w.needle)
+					} else {
+						rel = bytes.Index(body[curOff:], w.needle)
+					}
+					if rel < 0 {
+						p = -1
+					} else {
+						p = curOff + rel
+					}
+					nextPos[i] = p
+				}
+				if p >= 0 && (best < 0 || p < best) {
+					best = p
+				}
+			}
+			if best < 0 {
+				break
+			}
+			lineStart := bytes.LastIndexByte(body[:best], '\n') + 1
+			nlRel := bytes.IndexByte(body[best:], '\n')
+			lineEnd := effectiveLen
+			if nlRel >= 0 {
+				lineEnd = best + nlRel
+			}
+			if lineStart > countedUpTo {
+				lineNum += bytes.Count(body[countedUpTo:lineStart], []byte{'\n'})
+				countedUpTo = lineStart
+			}
+			evalLine(body[lineStart:lineEnd], lineNum)
+			curOff = lineEnd + 1
+		}
+		return matches, rawBytes
+	}
+
+	// Non-jump fallback (e.g. regex with no literal witness): still scan []byte directly without string(data) copy.
+	lineNum := 1
+	off := 0
+	for off <= effectiveLen {
+		nlRel := bytes.IndexByte(body[off:], '\n')
+		lineEnd := effectiveLen
+		if nlRel >= 0 {
+			lineEnd = off + nlRel
+		}
+		evalLine(body[off:lineEnd], lineNum)
+		if nlRel < 0 {
+			break
+		}
+		off = lineEnd + 1
+		lineNum++
+	}
+	return matches, rawBytes
 }
 
 func matchGlobs(relPath, base string, globs []string) bool {
@@ -404,7 +969,8 @@ func ValidateWalkRoots(roots []string, allowRoot bool) error {
 }
 
 // walkParallel walks directory trees across multiple goroutines WITHOUT per-file lstat syscalls.
-func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanned *atomic.Int64) (string, error) {
+// When multiple roots are passed and some are missing, missing roots are returned as warnings while valid roots still run.
+func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanned *atomic.Int64) (string, []string, error) {
 	if len(roots) == 0 {
 		roots = []string{"."}
 	}
@@ -458,18 +1024,31 @@ func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanne
 
 	cwd, _ := os.Getwd()
 	multiRoot := len(roots) > 1
+	var warnings []string
+	var firstErr error
+	validRoots := 0
 
 	for _, r := range roots {
 		absRoot, err := filepath.Abs(r)
 		if err != nil {
-			close(stopPump)
-			return primaryRoot, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			warnings = append(warnings, fmt.Sprintf("skipped invalid path %s: %v", r, err))
+			continue
 		}
 		info, err := os.Stat(absRoot)
 		if err != nil {
-			close(stopPump)
-			return primaryRoot, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			warnings = append(warnings, fmt.Sprintf("skipped missing path %s: %v", r, err))
+			continue
 		}
+		if validRoots == 0 {
+			primaryRoot = absRoot
+		}
+		validRoots++
 		if !info.IsDir() {
 			rel := filepath.Base(absRoot)
 			if multiRoot && cwd != "" {
@@ -498,6 +1077,15 @@ func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanne
 		}
 		ign := ignore.New(absRoot, opts.IncludeNoise, opts.IncludeHidden)
 		pushDir(dirTask{rootAbs: absRoot, displayPfx: pfx, dirAbs: absRoot, dirRel: "", ign: ign})
+	}
+
+	if validRoots == 0 {
+		close(stopPump)
+		close(dirCh)
+		if firstErr != nil {
+			return primaryRoot, nil, firstErr
+		}
+		return primaryRoot, nil, fmt.Errorf("no valid search paths provided")
 	}
 
 	walkWorkers := min(runtime.NumCPU(), 8)
@@ -577,7 +1165,7 @@ func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanne
 	close(stopPump)
 	close(dirCh)
 	wWG.Wait()
-	return primaryRoot, nil
+	return primaryRoot, warnings, nil
 }
 
 func isWordByte(b byte) bool {
@@ -653,37 +1241,41 @@ func readFileBounded(path string, maxBytes int64, buf []byte) ([]byte, []byte, b
 	}
 	defer f.Close()
 
-	// Read first 512 bytes for fast binary sniff before allocating more
-	if cap(buf) < 64*1024 {
-		buf = make([]byte, 0, 64*1024)
+	// Single 64KB initial read covers 95%+ of source/config files in 3 syscalls (open/read/close) with zero fstat!
+	const initChunk = 64 * 1024
+	if cap(buf) < initChunk {
+		buf = make([]byte, 0, initChunk)
 	}
-	head := buf[:512]
-	n, err := f.Read(head)
+	first := buf[:initChunk]
+	n, err := f.Read(first)
 	if n == 0 || (err != nil && err != io.EOF) {
 		return nil, buf, false
 	}
-	if ignore.IsBinary(head[:n]) {
+	if ignore.IsBinary(first[:min(n, 512)]) {
 		return nil, buf, false
 	}
 	if err == io.EOF {
-		return head[:n], buf, true
+		return first[:n], buf, true
+	}
+	// On darwin/linux local regular files, a short read < 64KB reaches EOF without needing fstat or a second read syscall.
+	if n < initChunk && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
+		return first[:n], buf, true
 	}
 
-	// File > 512 bytes: stat to check size cap and read rest into reusable buffer
 	fi, serr := f.Stat()
 	if serr != nil {
 		return nil, buf, false
 	}
 	sz := fi.Size()
 	if sz <= int64(n) {
-		return head[:n], buf, true
+		return first[:n], buf, true
 	}
 	if maxBytes > 0 && sz > maxBytes {
 		return nil, buf, false
 	}
 	if int64(cap(buf)) < sz {
 		buf = make([]byte, sz)
-		copy(buf, head[:n])
+		copy(buf, first[:n])
 	} else {
 		buf = buf[:sz]
 	}
@@ -729,8 +1321,12 @@ func Search(opts Options) (*Result, error) {
 	candCh := make(chan fileCandidate, 1024)
 	var scanned atomic.Int64
 	var walkErr error
+	var walkWarnings []string
+	var walkRoot string
 	var allCandidates []fileCandidate // kept only if needed for fallback (capped)
 	var candMu sync.Mutex
+
+	witnesses, canJump := buildJumpWitnesses(queries)
 
 	// Start scanner workers IMMEDIATELY while directory walk streams candidates
 	workers := min(runtime.NumCPU(), 16)
@@ -772,14 +1368,15 @@ func Search(opts Options) (*Result, error) {
 					continue
 				}
 
-				lines := strings.Split(string(data), "\n")
-				scanLines := lines
-				if len(scanLines) > 0 && scanLines[len(scanLines)-1] == "" && data[len(data)-1] == '\n' {
-					scanLines = scanLines[:len(scanLines)-1]
-				}
 				var matches []Match
 				rawBytes := 0
+				var lines []string
 				if opts.InvertMatch {
+					lines = strings.Split(string(data), "\n")
+					scanLines := lines
+					if len(scanLines) > 0 && scanLines[len(scanLines)-1] == "" && data[len(data)-1] == '\n' {
+						scanLines = scanLines[:len(scanLines)-1]
+					}
 					for idx, line := range scanLines {
 						hitAny := false
 						for _, q := range queries {
@@ -799,37 +1396,31 @@ func Search(opts Options) (*Result, error) {
 						}
 					}
 				} else {
-					for idx, line := range scanLines {
-						for qi, q := range queries {
-							loc := q.re.FindStringIndex(line)
-							if loc != nil {
-								matches = append(matches, Match{
-									LineNum:    idx + 1,
-									Col:        loc[0],
-									MatchEnd:   loc[1],
-									Text:       line,
-									WholeWord:  isWholeWord(line, loc[0], loc[1]),
-									QueryIndex: qi,
-								})
-								rawBytes += len(fc.relPath) + 7 + len(line)
-								break
-							}
-						}
-					}
+					matches, rawBytes = scanMatchingLinesBytes(data, fc.relPath, queries, witnesses, canJump)
 				}
 				if len(matches) == 0 {
 					continue
 				}
 
-				syms := lang.ExtractSymbols(fc.relPath, lines)
+				needLines := opts.Mode == ModeScope || opts.ContextLines > 0 || opts.BeforeLines > 0 || opts.AfterLines > 0
+				needSyms := lang.HasSymbols(fc.relPath)
+				if (needLines || needSyms) && lines == nil {
+					lines = strings.Split(string(data), "\n")
+				}
+				var syms []lang.Symbol
+				if needSyms {
+					syms = lang.ExtractSymbols(fc.relPath, lines)
+				}
 				var filtered []Match
 				for i := range matches {
 					m := &matches[i]
-					if def := lang.IsDefinitionLine(syms, m.LineNum); def != nil {
-						m.IsDef = true
-						m.Enclosing = def
-					} else if enc := lang.EnclosingSymbol(syms, m.LineNum); enc != nil {
-						m.Enclosing = enc
+					if len(syms) > 0 {
+						if def := lang.IsDefinitionLine(syms, m.LineNum); def != nil {
+							m.IsDef = true
+							m.Enclosing = def
+						} else if enc := lang.EnclosingSymbol(syms, m.LineNum); enc != nil {
+							m.Enclosing = enc
+						}
 					}
 					if !opts.SymbolsOnly || m.IsDef {
 						filtered = append(filtered, *m)
@@ -847,7 +1438,7 @@ func Search(opts Options) (*Result, error) {
 					Matches:   filtered,
 					Symbols:   syms,
 				}
-				if opts.Mode == ModeScope || opts.ContextLines > 0 || opts.BeforeLines > 0 || opts.AfterLines > 0 {
+				if needLines {
 					fr.Lines = lines
 				}
 				outCh <- scanOut{fr: fr, rawBytes: rawBytes}
@@ -856,7 +1447,7 @@ func Search(opts Options) (*Result, error) {
 	}
 
 	go func() {
-		_, walkErr = walkParallel(opts.Paths, opts, candCh, &scanned)
+		walkRoot, walkWarnings, walkErr = walkParallel(opts.Paths, opts, candCh, &scanned)
 		close(candCh)
 		scanWG.Wait()
 		close(outCh)
@@ -890,6 +1481,27 @@ func Search(opts Options) (*Result, error) {
 		return files[i].RelPath < files[j].RelPath
 	})
 
+	if walkRoot != "" {
+		primaryRoot = walkRoot
+	}
+	if opts.MaxMatches > 0 && totalHits > opts.MaxMatches {
+		rem := opts.MaxMatches
+		capped := make([]FileResult, 0, len(files))
+		for _, f := range files {
+			if rem <= 0 {
+				break
+			}
+			if len(f.Matches) > rem {
+				f.Matches = f.Matches[:rem]
+				f.TotalHits = rem
+			}
+			rem -= len(f.Matches)
+			capped = append(capped, f)
+		}
+		files = capped
+		totalHits = opts.MaxMatches
+	}
+
 	res := &Result{
 		Patterns:     opts.Patterns,
 		Root:         primaryRoot,
@@ -898,6 +1510,7 @@ func Search(opts Options) (*Result, error) {
 		TotalMatches: totalHits,
 		RawGrepBytes: totalRaw,
 		Files:        files,
+		Warnings:     walkWarnings,
 	}
 
 	if len(files) == 0 && !opts.NoFallback && !opts.InvertMatch && len(opts.Patterns) == 1 && len(allCandidates) > 0 {
@@ -1430,7 +2043,7 @@ func BuildRepoMap(root string, opts Options) ([]RepoMapEntry, float64, error) {
 
 	var walkErr error
 	go func() {
-		_, walkErr = walkParallel([]string{root}, opts, candCh, &scanned)
+		_, _, walkErr = walkParallel([]string{root}, opts, candCh, &scanned)
 		close(candCh)
 		wg.Wait()
 		close(out)
