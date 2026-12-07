@@ -99,6 +99,10 @@ class CollectTelemetryTest(unittest.TestCase):
             blob = json.dumps(payload)
             self.assertNotIn(fake_user_dir, blob)
             self.assertNotIn("secret_path", blob)
+            self.assertEqual(collect_telemetry._classify_shell_cmd("tokgrep scope 'foo' src/"), "tokgrep_scope")
+            md_96 = collect_telemetry.render_markdown(dict(payload, window_hours=96.0))
+            self.assertIn("Last 96h", md_96)
+            self.assertNotIn("Last 24h", md_96)
 
 
 if __name__ == "__main__":

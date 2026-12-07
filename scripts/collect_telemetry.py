@@ -231,7 +231,8 @@ def _line_in_window(obj: dict, cutoff_dt: dt.datetime | None) -> bool:
 
 def _classify_shell_cmd(cmd: str) -> str:
     if TOKGREP_CLI_RE.search(cmd):
-        return "tokgrep_scope" if " -s " in f" {cmd} " else "tokgrep_cli"
+        is_scope = " -s " in f" {cmd} " or " --scope" in f" {cmd} " or bool(re.search(r"\b(?:tokgrep|agrep)\s+scope\b", cmd))
+        return "tokgrep_scope" if is_scope else "tokgrep_cli"
     if SHELL_SEARCH_RE.search(cmd):
         if is_out_of_scope_shell_grep(cmd):
             return "out_of_scope_shell"
@@ -439,33 +440,38 @@ def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None
     }
 
 
+def _fmt_hours(hours: float) -> str:
+    return f"{int(hours)}h" if float(hours).is_integer() else f"{hours:g}h"
+
+
 def derive_recommendations(cum: dict, last24: dict, sess: dict) -> list[str]:
     recs: list[str] = []
+    w_lbl = _fmt_hours(float(sess.get("window_hours", 24.0)))
     w_compact = last24.get("by_mode", {}).get("compact") or cum.get("by_mode", {}).get("compact") or {}
     c_calls = max(1, int(w_compact.get("calls", 0) or 0))
     c_over = int(w_compact.get("tiny_result_overhead_calls", 0) or 0)
     tiny_pct = 100.0 * c_over / c_calls if w_compact else 0.0
     if tiny_pct >= 20.0:
         recs.append(
-            f"Compact banner/context overhead (24h): {c_over}/{c_calls} ({tiny_pct:.1f}%) compact calls emitted more bytes than raw grep (includes -C/-A/-B context expansions and multi-file headers)."
+            f"Compact banner/context overhead ({w_lbl}): {c_over}/{c_calls} ({tiny_pct:.1f}%) compact calls emitted more bytes than raw grep (includes -C/-A/-B context expansions and multi-file headers)."
         )
     w_calls = max(1, int(last24.get("calls", 0) or cum["calls"]))
     w_unrec = int(last24.get("zero_hit_unrecovered", 0) if last24.get("calls") else cum["zero_hit_unrecovered"])
     w_rec = int(last24.get("fallback_recovered", 0) if last24.get("calls") else cum["fallback_recovered"])
     if w_unrec > 0:
         recs.append(
-            f"Zero-hit queries (24h): {w_rec} auto-recovered vs {w_unrec} unrecovered ({100.0 * w_unrec / w_calls:.1f}% of calls, including genuine absence checks)."
+            f"Zero-hit queries ({w_lbl}): {w_rec} auto-recovered vs {w_unrec} unrecovered ({100.0 * w_unrec / w_calls:.1f}% of calls, including genuine absence checks)."
         )
     bypasses = sess.get("shell_bypass_reasons") or {}
     if bypasses:
         top_reason, top_cnt = next(iter(bypasses.items()))
         recs.append(
-            f"Top 24h local shell-search bypass: '{top_reason}' ({top_cnt} local rg/grep/find calls across {sess['sessions_modified']} active transcripts; true local tokgrep share {sess['tokgrep_adoption_pct']:.1f}%, excluding {sess.get('excluded_remote_or_pipe_grep', 0)} remote/pipe greps)."
+            f"Top {w_lbl} local shell-search bypass: '{top_reason}' ({top_cnt} local rg/grep/find calls across {sess['sessions_modified']} active transcripts; true local tokgrep share {sess['tokgrep_adoption_pct']:.1f}%, excluding {sess.get('excluded_remote_or_pipe_grep', 0)} remote/pipe greps)."
         )
     w_slow = int(last24.get("slow_gt_250ms", 0) if last24.get("calls") else cum["slow_gt_250ms"])
     if w_slow > 0:
         recs.append(
-            f"24h tail latency: {w_slow} calls exceeded 250ms (24h p99={last24['p99_ms']}ms, max={last24['max_ms']}ms vs cumulative p99={cum['p99_ms']}ms)."
+            f"{w_lbl} tail latency: {w_slow} calls exceeded 250ms ({w_lbl} p99={last24['p99_ms']}ms, max={last24['max_ms']}ms vs cumulative p99={cum['p99_ms']}ms)."
         )
     return recs
 
@@ -508,16 +514,17 @@ def render_markdown(payload: dict) -> str:
     cum = payload["cumulative_telemetry"]
     w24 = payload["window_telemetry"]
     sess = payload["session_audit"]
+    w_lbl = _fmt_hours(float(payload["window_hours"]))
     lines = [
         f"# tokgrep Telemetry & Session Digest ({payload['generated_at_local'][:16]} {payload['timezone']})",
         "",
-        "## 1. Deduplicated Telemetry (Last 24h vs Cumulative)",
-        f"- **Invocations:** `{w24['calls']}` in last {payload['window_hours']}h (`{cum['calls']}` cumulative across `{cum['unique_anonymized_repos']}` anonymized repos; `{cum['mcp_calls']}` MCP / `{cum['cli_calls']}` CLI)",
-        f"- **Latency:** 24h `p50={w24['p50_ms']}ms` / `p90={w24['p90_ms']}ms` / `p99={w24['p99_ms']}ms` | Cumulative `p50={cum['p50_ms']}ms` / `p90={cum['p90_ms']}ms` / `p99={cum['p99_ms']}ms`",
+        f"## 1. Deduplicated Telemetry (Last {w_lbl} vs Cumulative)",
+        f"- **Invocations:** `{w24['calls']}` in last {w_lbl} (`{cum['calls']}` cumulative across `{cum['unique_anonymized_repos']}` anonymized repos; `{cum['mcp_calls']}` MCP / `{cum['cli_calls']}` CLI)",
+        f"- **Latency:** {w_lbl} `p50={w24['p50_ms']}ms` / `p90={w24['p90_ms']}ms` / `p99={w24['p99_ms']}ms` | Cumulative `p50={cum['p50_ms']}ms` / `p90={cum['p90_ms']}ms` / `p99={cum['p99_ms']}ms`",
         f"- **Token Compression:** `{cum['saved_tokens_capped']:,}` capped prompt tokens saved (`{cum['capped_compression_pct']}%` <=46KB reduction; `{cum['large_query_compression_x']}x` compression on >=4KB results; `{cum['saved_tokens_uncapped']:,}` uncapped tokens saved)",
         f"- **Safety & Recovery:** `{cum['raw_overflows_gt_46kb']}` raw >46KB overflows avoided -> `{cum['emitted_overflows_gt_46kb']}` emitted | `{cum['fallback_recovered']}` zero-hit recoveries (`{cum['zero_hit_unrecovered']}` unrecovered 0-hit calls)",
         "",
-        "## 2. Cross-Harness Session Search Audit (Last 24h)",
+        f"## 2. Cross-Harness Session Search Audit (Last {w_lbl})",
         f"- **Active Transcripts Scanned:** `{sess['sessions_modified']}` (`tokgrep` adoption: `{sess['tokgrep_actions']}/{sess['search_actions']}` = **`{sess['tokgrep_adoption_pct']}%`**)",
     ]
     for hname, hstat in sess["by_harness"].items():
