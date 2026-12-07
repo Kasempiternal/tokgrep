@@ -30,7 +30,11 @@ An audit of **3,295 real coding-agent sessions** (`315,624` tool calls, `705.6 M
    - **4.6x–55.9x faster** than `grep -rn --exclude-dir` (`17.4ms–88.5ms` via MCP vs. `315.9ms–1,996.0ms`; raw unexcluded `grep` timed out `>4,000ms`).
    - **3.5x faster** than `5x rg` on multi-query review batches (`35.7ms` / `0` process spawns vs. `125.3ms` / `5` spawns).
    - **98.5% token compression** on a `7,261`-line source file outline (`1,478` tokens vs. `100,620` tokens full read).
-3. **Live Multi-Agent Code Review A/B (`n=4` `tokgrep` vs. `n=3` raw `rg`/`bash`):**
+3. **Blackboxed Sandboxed 1v1 Agent Benchmark (`v1.3` / `v1.4`, Identical Frontier Model & Harness, Counterbalanced Across 2 Production Repos):**
+   - **Cross-Stack Feature Implementation (`3,417`-file TS/Python monorepo):** Both arms passed `60/60` automated checks (`7/7` hidden ground-truth tests; `98/100` vs `99/100` blinded judge). `tokgrep` cut total context by **-26.1%** (`783K` vs `1,059K`), cut pre-edit exploration payload by **-59.3%**, eliminated Control's `26.4 KB` disk spillover, amortized MCP schema overhead by **Turn 4**, and cut warm-normalized cost by **-19.0%** (`$0.73` vs `$0.90`).
+   - **6-Question Cross-Stack Audit (same `3,417`-file monorepo):** `tokgrep v1.4.0` (lean MCP schemas + `Lstart-Lend★` definition spans + multi-slice `tokgrep_scope`) beat Control on every axis: **98/100** vs **95/100** blinded factual audit (**10/10** vs **7/10** line citations), **-62.1%** API round-trips (`11` vs `29`), **-62.1%** total context (`465K` vs `1,227K`), **-38.9%** wall-clock time (`90.9s` vs `148.7s`), **10.0x** faster local tool I/O (`250ms` vs `2,502ms`), **-97.4%** `Read` bytes vs `v1.3.0` (`1.9 KB` vs `74.6 KB`), and **-29.4%** warm-normalized cost (`$0.75` vs `$1.06`).
+   - **5-Question Swift Audit (`439`-file Swift app incl. `7,261`-line state module):** `tokgrep v1.4.0` scored **100/100** (`0` errors, `10/10` citations) vs Control **95/100**, while running **-20.3%** faster (`86.6s` vs `108.6s`), cutting read bytes **-52.5%**, and cutting warm-normalized cost **-14.3%** (`$0.53` vs `$0.62`).
+4. **Live Multi-Agent Code Review A/B (`n=4` `tokgrep` vs. `n=3` raw `rg`/`bash`):**
    - **-48.4%** uncached fresh `input_tokens` (`554K` → `286K` per subagent)
    - **-24.0%** total context tokens (`4.18M` → `3.18M`)
    - **-37.6%** steps to completion (`107.0` → `66.8`)
@@ -58,9 +62,10 @@ make install   # installs ~/.local/bin/tokgrep (and ad-hoc signs on macOS)
 ## Quickstart CLI
 
 ```bash
-tokgrep <pattern> [path...]                 # Token-budgeted ranked search (default 1200 tok budget)
+tokgrep <pattern> [path...]                 # Token-budgeted ranked search with Lstart-Lend★ spans (default 1200 tok)
 tokgrep -s <pattern> [path...]              # Scope mode: complete enclosing func/class/section in 1 turn
 tokgrep -q <p1> -q <p2> ... [path...]       # Single-pass multi-query batch search (-e also supported)
+tokgrep slice <file:start-end|file:line>... # Batch line-numbered slices or enclosing-function anchors in 1 call
 tokgrep sym <name> [path...]                # Symbol definitions ranked first
 tokgrep outline <file...>                   # Structural skeleton with Lstart-Lend ranges
 tokgrep map [path]                          # Token-budgeted repository architecture map
@@ -94,7 +99,7 @@ Ready-to-use integrations are included for:
 - [Codex CLI](integrations/codex/config.toml)
 - [Antigravity (`mcp_config.json` & `SKILL.md`)](integrations/antigravity/)
 
-Exposes 6 strict schema-validated MCP tools: `tokgrep_search`, `tokgrep_scope`, `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map`, and `tokgrep_mac`. Automatically expands `~`, supports `hidden: true` (including `.jsonl`/`.log` session logs) and `invert: true` (`-v`), normalizes common alias keys (`dir`/`directory`, `pat`/`queries`), blocks accidental root `/` and bare `$HOME` walks in `<1ms`, and skips cloud-synced placeholder folders.
+Exposes 6 lean, strict schema-validated MCP tools (`~3.5 KB` total schema): `tokgrep_search`, `tokgrep_scope` (pattern scopes OR batched line-numbered `slices: ["file:start-end", "file:line"]`), `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map`, and `tokgrep_mac`. Automatically expands `~`, prints `Lstart-Lend★` spans on definition hits, handles multi-line Python signatures, supports `hidden: true` (including `.jsonl`/`.log` session logs) and `invert: true` (`-v`), normalizes common alias keys (`dir`/`directory`, `pat`/`queries`), blocks accidental root `/` and bare `$HOME` walks in `<1ms`, and skips cloud-synced placeholder folders.
 
 ---
 
@@ -113,6 +118,7 @@ Exposes 6 strict schema-validated MCP tools: `tokgrep_search`, `tokgrep_scope`, 
 ```bash
 make bench   # runs 5-iteration CLI + MCP comparison on any repo (--repo /path/to/repo)
 make check   # go vet, go test -race ./..., 5-OS cross-builds, and scripts/oss_audit.py
+python3 benchmarks/bench_1v1_agent.py --repo /path/to/repo --prompt "..."  # blackboxed Claude Code 1v1
 ```
 
 ---

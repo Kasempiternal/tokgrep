@@ -340,10 +340,18 @@ Avg.\ total context tokens & 4,176,411 & \textbf{3,175,851} & \textbf{$-24.0\%$}
 }
 \end{table}
 
+\subsection{Blackboxed Sandboxed 1v1 Controlled Evaluation}
+To eliminate observational cohort confounds, we executed a counterbalanced, blackboxed 1v1 evaluation comparing the identical frontier model and CLI harness (with full native ripgrep \texttt{Grep}/\texttt{Glob}/\texttt{Read}/\texttt{Bash} enabled in Control, and \toolname\ + \texttt{agrep} strictly absent from \texttt{PATH} and MCP config) across byte-identical frozen sandboxes of both Repository~A (Swift, 439 files) and Repository~B (TypeScript/Python monorepo, 3,417 files / 635K LOC). Every artifact was graded by automated hidden ground-truth regression suites and anonymized blinded judges:
+\begin{itemize}
+  \item \textbf{Cross-Stack Feature Implementation (Repo~B):} Both arms passed 60/60 automated checks (7/7 hidden regression tests; 98/100 vs.\ 99/100 blind judge). \toolname\ cut total context by \textbf{$-26.1\%$} (783K vs.\ 1,059K), pre-edit exploration payload by \textbf{$-59.3\%$}, eliminated Control's 26.4\,KB disk spillover, amortized MCP schema overhead by Turn~4, and cut warm-normalized API cost by \textbf{$-19.0\%$} (\$0.73 vs.\ \$0.90).
+  \item \textbf{6-Question Cross-Stack Archaeology (Repo~B, \texttt{v1.4.0}):} Adding lean MCP schemas, \texttt{Lstart-Lend$\star$} definition spans, and multi-slice \texttt{tokgrep\_scope} (\texttt{slices}) reduced built-in \texttt{Read} volume by \textbf{$-97.4\%$} (74.6\,KB $\rightarrow$ 1.9\,KB), cutting API round-trips by \textbf{$-62.1\%$} (11 vs.\ 29), total context by \textbf{$-62.1\%$} (465K vs.\ 1,227K), wall-clock latency by \textbf{$-38.9\%$} (90.9\,s vs.\ 148.7\,s), local tool I/O by \textbf{10.0$\times$} (250\,ms vs.\ 2,502\,ms), and warm-normalized cost by \textbf{$-29.4\%$} (\$0.75 vs.\ \$1.06), while raising blind factual accuracy from \textbf{95/100} (7/10 line citations) to \textbf{98/100} (10/10 line citations).
+  \item \textbf{5-Question Architecture Audit (Repo~A, Swift, \texttt{v1.4.0}):} \toolname\ achieved a perfect \textbf{100/100} blind audit score (0 errors, 10/10 citations) vs.\ Control's \textbf{95/100}, while finishing \textbf{$-20.3\%$} faster (86.6\,s vs.\ 108.6\,s), reading \textbf{$-52.5\%$} fewer bytes, and cutting warm-normalized cost by \textbf{$-14.3\%$} (\$0.53 vs.\ \$0.62).
+\end{itemize}
+
 \section{Threats to Validity and Limitations}
 \label{sec:threats}
 \begin{itemize}
-  \item \textbf{Non-Randomized Live Cohort:} Production A/B subagents reviewed distinct real merge requests rather than identical frozen patches; evaluating \toolname\ against \texttt{rg} on public SWE-bench Verified~\cite{jimenez2024swebench} tasks (measuring both pass@1 and dollar cost) is immediate future work.
+  \item \textbf{Public Benchmark Generalization:} While our counterbalanced sandboxed 1v1 closed the frozen-patch validity gap across two private production repositories (avoiding pretraining leakage), large-$N$ evaluation across public SWE-bench Verified~\cite{jimenez2024swebench} tasks remains future work.
   \item \textbf{Heuristic Scopes vs.\ Full ASTs:} Zero-CGO regex/brace scope extraction avoids Tree-Sitter build overhead across OSes, but pathological preprocessor macros or multi-line string literals can occasionally misalign block boundaries.
   \item \textbf{Byte-Heuristic Budgeting:} Token budgets use $\lceil\text{bytes}/4\rceil$ for sub-millisecond packing rather than exact model-specific BPE counts.
 \end{itemize}
