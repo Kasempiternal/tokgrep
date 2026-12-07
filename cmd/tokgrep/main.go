@@ -16,7 +16,7 @@ import (
 	"github.com/kasempiternal/tokgrep/internal/telemetry"
 )
 
-const version = "1.3.0"
+const version = "1.4.0"
 
 func usage() {
 	fmt.Print(`tokgrep ` + version + ` - Token-mindful, scope-aware agent search engine
@@ -25,6 +25,7 @@ USAGE:
   tokgrep <pattern> [path...]                 Compact symbol-tagged search (default 1200 tok budget)
   tokgrep -s <pattern> [path...]              Scope mode: return enclosing func/class/section blocks
   tokgrep -q <p1> -q <p2> ... [path...]       Single-pass multi-query batch search
+  tokgrep slice <file:start-end|file:line>... Batch line-numbered slices or enclosing-scope anchors
   tokgrep sym <name> [path...]                Find symbol definitions first
   tokgrep outline <file...>                   Structural skeleton with Lstart-Lend ranges
   tokgrep map [path]                          Token-budgeted repo architecture map
@@ -220,6 +221,9 @@ func main() {
 		return
 	case "stats":
 		fmt.Print(telemetry.Summary())
+		return
+	case "slice":
+		runSlice(args[1:])
 		return
 	case "outline":
 		runOutline(args[1:])
@@ -493,6 +497,64 @@ func runOutline(args []string) {
 			ElapsedMs:    elapsed,
 		})
 	}
+}
+
+func runSlice(args []string) {
+	opts := budget.SliceOptions{BudgetTokens: 2400, MaxLineLen: 180, MaxScopeLines: 80}
+	var specs []string
+	for i := 0; i < len(args); i++ {
+		raw := args[i]
+		a, inlineVal, hasInline := splitInlineFlag(raw)
+		needVal := func() string {
+			if hasInline {
+				return inlineVal
+			}
+			if i+1 >= len(args) {
+				fail("missing value for " + a)
+			}
+			i++
+			return args[i]
+		}
+		switch a {
+		case "-h", "--help":
+			usage()
+			return
+		case "-d", "--dir", "--path":
+			opts.BaseDir = needVal()
+		case "-b", "--budget":
+			opts.BudgetTokens = parsePositiveInt(a, needVal())
+		case "--max-line":
+			opts.MaxLineLen = parsePositiveInt(a, needVal())
+		case "--max-scope-lines":
+			opts.MaxScopeLines = parsePositiveInt(a, needVal())
+		default:
+			if strings.HasPrefix(raw, "-") {
+				fail("unknown slice flag " + raw)
+			}
+			specs = append(specs, raw)
+		}
+	}
+	if len(specs) == 0 {
+		fail("slice requires at least one path:start-end or path:line spec")
+	}
+	out, stats, err := budget.FormatSlices(specs, opts)
+	if err != nil {
+		fail(err.Error())
+	}
+	fmt.Print(out)
+	telemetry.Record(telemetry.Event{
+		RepoID:       telemetry.AnonymizePath(opts.BaseDir),
+		Command:      "cli:slice",
+		Mode:         "slice",
+		QueryCount:   len(specs),
+		BudgetTokens: opts.BudgetTokens,
+		FilesScanned: stats.FilesRead,
+		FilesMatched: stats.FilesRead,
+		TotalMatches: stats.RangesEmitted,
+		RawGrepBytes: stats.RawBytes,
+		EmittedBytes: len(out),
+		ElapsedMs:    stats.ElapsedMs,
+	})
 }
 
 func runMap(args []string) {

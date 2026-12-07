@@ -173,3 +173,32 @@ func TestMCPTelemetryAllToolFamiliesAndDefaultBudgets(t *testing.T) {
 		t.Fatalf("expected map and spotlight telemetry modes, got %q and %q", events[3].Mode, events[4].Mode)
 	}
 }
+
+func TestMCPScopeSlicesAndLeanSchemaBudget(t *testing.T) {
+	telPath := filepath.Join(t.TempDir(), "slice_tel.jsonl")
+	t.Setenv("TOKGREP_TELEMETRY_PATH", telPath)
+	t.Setenv("TOKGREP_NO_TELEMETRY", "")
+
+	txt, isErr := callTool("tokgrep_scope", map[string]any{
+		"path":   ".",
+		"slices": []any{"server.go:40-44", "server.go:189"},
+	})
+	if isErr || !strings.Contains(txt, "func ServeStdio") || !strings.Contains(txt, "positiveIntArg") {
+		t.Fatalf("expected tokgrep_scope slices to return ServeStdio and positiveIntArg, got isErr=%v txt=%q", isErr, txt)
+	}
+
+	if _, isErr := callTool("tokgrep_scope", map[string]any{"pattern": "ServeStdio", "slices": []any{"server.go:1-5"}}); !isErr {
+		t.Fatal("expected error when passing both pattern and slices")
+	}
+	if _, isErr := callTool("tokgrep_search", map[string]any{"slices": []any{"server.go:1-5"}}); !isErr {
+		t.Fatal("expected error when passing slices to tokgrep_search")
+	}
+
+	rawSchemas, err := json.Marshal(toolSchemas())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawSchemas) > 3800 {
+		t.Fatalf("MCP toolSchemas regressed above lean budget: %d bytes (limit 3800)", len(rawSchemas))
+	}
+}

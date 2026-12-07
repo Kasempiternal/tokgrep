@@ -273,16 +273,12 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 					chunk.WriteString("  --\n")
 				}
 				if m, ok := hitMap[ln]; ok {
-					defStar := ""
-					if m.IsDef {
-						defStar = "★"
-					}
 					encTag := ""
 					if m.Enclosing != nil && !m.IsDef {
 						encTag = fmt.Sprintf(" [%s %s]", m.Enclosing.Kind, m.Enclosing.Name)
 					}
 					snip := SnippetWindow(f.Lines[ln-1], m.Col, m.MatchEnd, maxLine)
-					fmt.Fprintf(&chunk, "> L%d%s%s: %s\n", ln, defStar, encTag, snip)
+					fmt.Fprintf(&chunk, "> %s%s: %s\n", formatHitLineTag(m), encTag, snip)
 				} else {
 					fmt.Fprintf(&chunk, "  L%d: %s\n", ln, SnippetWindow(f.Lines[ln-1], 0, 0, maxLine))
 				}
@@ -291,16 +287,12 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 		} else {
 			for i := 0; i < limit; i++ {
 				m := ordered[i]
-				defStar := ""
-				if m.IsDef {
-					defStar = "★"
-				}
 				encTag := ""
 				if m.Enclosing != nil && !m.IsDef {
 					encTag = fmt.Sprintf(" [%s %s]", m.Enclosing.Kind, m.Enclosing.Name)
 				}
 				snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-leadingSpaces(m.Text)), max(0, m.MatchEnd-leadingSpaces(m.Text)), maxLine)
-				fmt.Fprintf(&chunk, "  L%d%s%s: %s\n", m.LineNum, defStar, encTag, snip)
+				fmt.Fprintf(&chunk, "  %s%s: %s\n", formatHitLineTag(m), encTag, snip)
 			}
 		}
 		if len(ordered) > limit {
@@ -570,6 +562,16 @@ func FormatRepoMap(root string, entries []engine.RepoMapEntry, elapsedMs float64
 		fmt.Fprintf(&b, "... +%d more files omitted [budget=%dtok] | narrow with subdirectory or raise --budget\n", omitted, budgetTok)
 	}
 	return b.String()
+}
+
+func formatHitLineTag(m engine.Match) string {
+	if m.IsDef {
+		if m.Enclosing != nil && m.Enclosing.EndLine > m.LineNum {
+			return fmt.Sprintf("L%d-%d★", m.LineNum, m.Enclosing.EndLine)
+		}
+		return fmt.Sprintf("L%d★", m.LineNum)
+	}
+	return fmt.Sprintf("L%d", m.LineNum)
 }
 
 func leadingSpaces(s string) int {

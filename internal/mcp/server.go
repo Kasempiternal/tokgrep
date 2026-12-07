@@ -96,7 +96,7 @@ func handle(req rpcRequest) *rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    binPrefix(),
-					"version": "1.3.0",
+					"version": "1.4.0",
 				},
 			},
 		}
@@ -259,6 +259,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 			args,
 			"pattern", "pat", "query", "regex",
 			"patterns", "queries",
+			"slices", "ranges",
 			"path", "dir", "directory", "root",
 			"mode", "budget_tokens", "max_line_len", "max_scope_lines", "max_matches",
 			"globs", "exts", "symbols_only", "word_regexp", "context_lines",
@@ -272,7 +273,63 @@ func callTool(name string, args map[string]any) (string, bool) {
 			patterns = append(patterns, p)
 		}
 		patterns = append(patterns, strSliceArg(args, "patterns", "queries")...)
+		slices := strSliceArg(args, "slices", "ranges")
+		if len(slices) > 0 {
+			if op != "scope" {
+				return "error: slices is only supported on tokgrep_scope", true
+			}
+			if len(patterns) > 0 {
+				return "error: pass either slices or pattern/patterns to tokgrep_scope, not both", true
+			}
+			allowRoot := boolArg(args, "allow_root")
+			baseDir := ""
+			if rawBase := strArg(args, "path", "dir", "directory", "root"); rawBase != "" {
+				var err error
+				baseDir, err = resolveSafeRepoPath(rawBase, allowRoot)
+				if err != nil {
+					return "error: " + err.Error(), true
+				}
+			}
+			budgetTok, err := positiveIntArg(args, "budget_tokens", 2400)
+			if err != nil {
+				return "error: " + err.Error(), true
+			}
+			maxLineLen, err := positiveIntArg(args, "max_line_len", 180)
+			if err != nil {
+				return "error: " + err.Error(), true
+			}
+			maxScopeLines, err := positiveIntArg(args, "max_scope_lines", 80)
+			if err != nil {
+				return "error: " + err.Error(), true
+			}
+			out, stats, err := budget.FormatSlices(slices, budget.SliceOptions{
+				BaseDir:       baseDir,
+				BudgetTokens:  budgetTok,
+				MaxLineLen:    maxLineLen,
+				MaxScopeLines: maxScopeLines,
+			})
+			if err != nil {
+				return "error: " + err.Error(), true
+			}
+			telemetry.Record(telemetry.Event{
+				RepoID:       telemetry.AnonymizePath(baseDir),
+				Command:      "mcp:tokgrep_scope",
+				Mode:         "slice",
+				QueryCount:   len(slices),
+				BudgetTokens: budgetTok,
+				FilesScanned: stats.FilesRead,
+				FilesMatched: stats.FilesRead,
+				TotalMatches: stats.RangesEmitted,
+				RawGrepBytes: stats.RawBytes,
+				EmittedBytes: len(out),
+				ElapsedMs:    stats.ElapsedMs,
+			})
+			return out, false
+		}
 		if len(patterns) == 0 {
+			if op == "scope" {
+				return "error: pattern, patterns, or slices is required", true
+			}
 			return "error: pattern (or patterns) is required", true
 		}
 		allowRoot := boolArg(args, "allow_root")
@@ -495,142 +552,119 @@ func callTool(name string, args map[string]any) (string, bool) {
 
 func toolSchemas() []map[string]any {
 	pfx := binPrefix() + "_"
-	pathProp := map[string]any{"type": "string", "description": "Explicit project directory or file path (never '/' or bare '~')."}
+	strT := map[string]any{"type": "string"}
+	intT := map[string]any{"type": "integer"}
+	boolT := map[string]any{"type": "boolean"}
+	strArrT := map[string]any{"type": "array", "items": strT}
+	pathProp := map[string]any{"type": "string", "description": "Repo/file path (not '/' or '~')."}
 	return []map[string]any{
 		{
 			"name":        pfx + "search",
-			"description": "Token-budgeted, relevance-ranked, symbol-tagged code search with auto-fallback on zero hits and zero silent truncation. Prefer over raw grep/rg.",
+			"description": "Ranked, token-budgeted code search with Lstart-Lend definition tags and zero-hit auto-fallback. Prefer over grep/rg.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"pattern":         map[string]any{"type": "string", "description": "Regex or literal pattern (smart-case default, BRE \\| normalized)."},
-					"patterns":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional multiple patterns in one pass."},
-					"path":            pathProp,
-					"mode":            map[string]any{"type": "string", "enum": []string{"compact", "scope", "files", "count"}},
-					"budget_tokens":   map[string]any{"type": "integer", "description": "Target output token budget (default 1200; 2000 for scope)."},
-					"max_line_len":    map[string]any{"type": "integer", "description": "Max chars per line before centered match window (default 180)."},
-					"max_matches":     map[string]any{"type": "integer", "description": "Optional cap on total matched hits across all files."},
-					"max_scope_lines": map[string]any{"type": "integer", "description": "Max lines per scope block before smart elision (default 55)."},
-					"globs":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"exts":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"symbols_only":    map[string]any{"type": "boolean"},
-					"word_regexp":     map[string]any{"type": "boolean"},
-					"context_lines":   map[string]any{"type": "integer", "description": "Optional context lines around matches."},
-					"fixed":           map[string]any{"type": "boolean"},
-					"ignore_case":     map[string]any{"type": "boolean"},
-					"case_sensitive":  map[string]any{"type": "boolean"},
-					"invert":          map[string]any{"type": "boolean", "description": "Select non-matching lines (-v)."},
-					"hidden":          map[string]any{"type": "boolean", "description": "Include dotfiles/dotdirs and .jsonl/.log logs."},
-					"include_tests":   map[string]any{"type": "boolean"},
-					"include_noise":   map[string]any{"type": "boolean"},
-					"allow_root":      map[string]any{"type": "boolean"},
+					"pattern":       map[string]any{"type": "string", "description": "Regex/literal (smart-case, BRE \\| ok)."},
+					"patterns":      strArrT,
+					"path":          pathProp,
+					"mode":          map[string]any{"type": "string", "enum": []string{"compact", "scope", "files", "count"}},
+					"budget_tokens": intT,
+					"max_matches":   intT,
+					"globs":         strArrT,
+					"exts":          strArrT,
+					"context_lines": intT,
+					"symbols_only":  boolT,
+					"word_regexp":   boolT,
+					"fixed":         boolT,
+					"ignore_case":   boolT,
+					"invert":        boolT,
+					"hidden":        boolT,
+					"include_tests": boolT,
 				},
 			},
 		},
 		{
 			"name":        pfx + "scope",
-			"description": "Search code and return the exact enclosing function, class, struct, or Markdown section around each match in one turn (eliminates follow-up Read calls).",
+			"description": "Read exact enclosing functions/classes for pattern matches OR batch line-numbered slices across files in 1 call (replaces multiple Read/sed calls).",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"pattern":         map[string]any{"type": "string"},
-					"patterns":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional multiple patterns to fetch scopes in one pass."},
+					"pattern":         strT,
+					"patterns":        strArrT,
+					"slices":          map[string]any{"type": "array", "items": strT, "description": "Line ranges or anchors e.g. ['a.py:55-66', 'b.ts:120'] (anchor auto-expands enclosing function)."},
 					"path":            pathProp,
-					"budget_tokens":   map[string]any{"type": "integer"},
-					"max_line_len":    map[string]any{"type": "integer"},
-					"max_matches":     map[string]any{"type": "integer"},
-					"max_scope_lines": map[string]any{"type": "integer"},
-					"globs":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"exts":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"context_lines":   map[string]any{"type": "integer"},
-					"fixed":           map[string]any{"type": "boolean"},
-					"ignore_case":     map[string]any{"type": "boolean"},
-					"case_sensitive":  map[string]any{"type": "boolean"},
-					"word_regexp":     map[string]any{"type": "boolean"},
-					"invert":          map[string]any{"type": "boolean"},
-					"hidden":          map[string]any{"type": "boolean"},
-					"include_tests":   map[string]any{"type": "boolean"},
-					"include_noise":   map[string]any{"type": "boolean"},
-					"allow_root":      map[string]any{"type": "boolean"},
+					"budget_tokens":   intT,
+					"max_scope_lines": intT,
+					"globs":           strArrT,
+					"exts":            strArrT,
+					"hidden":          boolT,
+					"include_tests":   boolT,
 				},
 			},
 		},
 		{
 			"name":        pfx + "batch",
-			"description": "Run multiple search patterns in a single parallel disk pass with shared token budget (replaces multi-turn grep chains).",
+			"description": "Search multiple patterns in one parallel disk pass with shared token budget and Lstart-Lend definition tags.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"patterns":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"path":            pathProp,
-					"mode":            map[string]any{"type": "string", "enum": []string{"compact", "scope", "files"}},
-					"budget_tokens":   map[string]any{"type": "integer"},
-					"max_line_len":    map[string]any{"type": "integer"},
-					"max_matches":     map[string]any{"type": "integer"},
-					"max_scope_lines": map[string]any{"type": "integer"},
-					"globs":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"exts":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"context_lines":   map[string]any{"type": "integer"},
-					"fixed":           map[string]any{"type": "boolean"},
-					"ignore_case":     map[string]any{"type": "boolean"},
-					"case_sensitive":  map[string]any{"type": "boolean"},
-					"word_regexp":     map[string]any{"type": "boolean"},
-					"invert":          map[string]any{"type": "boolean"},
-					"hidden":          map[string]any{"type": "boolean"},
-					"include_tests":   map[string]any{"type": "boolean"},
-					"include_noise":   map[string]any{"type": "boolean"},
-					"allow_root":      map[string]any{"type": "boolean"},
+					"patterns":      strArrT,
+					"path":          pathProp,
+					"mode":          map[string]any{"type": "string", "enum": []string{"compact", "scope", "files"}},
+					"budget_tokens": intT,
+					"globs":         strArrT,
+					"exts":          strArrT,
+					"hidden":        boolT,
+					"include_tests": boolT,
 				},
 				"required": []string{"patterns"},
 			},
 		},
 		{
 			"name":        pfx + "outline",
-			"description": "Extract structural skeleton (classes, structs, functions, methods, headings) with exact Lstart-Lend ranges without reading the whole file.",
+			"description": "File symbol skeleton with exact Lstart-Lend ranges.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"path":          map[string]any{"type": "string", "description": "File path to outline."},
-					"budget_tokens": map[string]any{"type": "integer"},
+					"path":          strT,
+					"budget_tokens": intT,
 				},
 				"required": []string{"path"},
 			},
 		},
 		{
 			"name":        pfx + "map",
-			"description": "Token-budgeted repository map showing files, line counts, git-dirty flags, and top symbols (replaces find/tree/ls).",
+			"description": "Token-budgeted repo map (files, line counts, dirty flags, top symbols).",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
 					"path":          pathProp,
-					"budget_tokens": map[string]any{"type": "integer"},
-					"globs":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"exts":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"hidden":        map[string]any{"type": "boolean"},
-					"include_noise": map[string]any{"type": "boolean"},
-					"allow_root":    map[string]any{"type": "boolean"},
+					"budget_tokens": intT,
+					"globs":         strArrT,
+					"exts":          strArrT,
+					"hidden":        boolT,
 				},
 			},
 		},
 		{
 			"name":        pfx + "mac",
-			"description": "Instant macOS Spotlight search across local disk by query, filename, kind (code/pdf/image/doc/app/dir), or recency (e.g. 10m, 2h, 7d).",
+			"description": "macOS Spotlight search by query, filename, kind, or recency (10m, 2h, 7d).",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"query":         map[string]any{"type": "string"},
-					"in_dir":        map[string]any{"type": "string", "description": "Optional directory scope (e.g. '~/Downloads')."},
-					"name_only":     map[string]any{"type": "boolean"},
-					"recent":        map[string]any{"type": "string", "description": "Duration like 10m, 2h, 7d"},
+					"query":         strT,
+					"in_dir":        strT,
+					"name_only":     boolT,
+					"recent":        strT,
 					"kind":          map[string]any{"type": "string", "enum": []string{"code", "pdf", "image", "doc", "app", "dir"}},
-					"limit":         map[string]any{"type": "integer"},
-					"budget_tokens": map[string]any{"type": "integer"},
+					"limit":         intT,
+					"budget_tokens": intT,
 				},
 			},
 		},

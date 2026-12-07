@@ -284,7 +284,7 @@ func ExtractSymbols(path string, lines []string) []Symbol {
 		}
 	case StyleIndent:
 		for i := range syms {
-			syms[i].EndLine = findIndentEnd(lines, syms[i].StartLine-1, syms[i].Depth)
+			syms[i].EndLine = findIndentEnd(lines, syms[i].StartLine-1, syms[i].Depth, spec.Name)
 		}
 	case StyleBrace:
 		for i := range syms {
@@ -294,10 +294,27 @@ func ExtractSymbols(path string, lines []string) []Symbol {
 	return syms
 }
 
-func findIndentEnd(lines []string, startIdx, baseIndent int) int {
+func findIndentEnd(lines []string, startIdx, baseIndent int, langName string) int {
 	end := startIdx + 1
-	// Skip multiline signature lines until colon for Python
 	i := startIdx + 1
+	// Advance past multi-line Python headers (e.g. def foo(\n  a: int,\n) -> None:)
+	// only when the opening line actually leaves brackets open or uses trailing \.
+	if langName == "python" {
+		parenDepth, endsColon, tripleQ, lineCont := scanPythonHeaderLine(lines[startIdx], "")
+		if !endsColon && (parenDepth > 0 || tripleQ != "" || lineCont) {
+			headerLimit := min(len(lines), startIdx+30)
+			for i < headerLimit {
+				d, ec, nextTQ, nextCont := scanPythonHeaderLine(lines[i], tripleQ)
+				parenDepth += d
+				tripleQ = nextTQ
+				end = i + 1
+				i++
+				if tripleQ == "" && parenDepth <= 0 && (ec || !nextCont) {
+					break
+				}
+			}
+		}
+	}
 	for ; i < len(lines); i++ {
 		trimmed := strings.TrimSpace(lines[i])
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -310,6 +327,67 @@ func findIndentEnd(lines []string, startIdx, baseIndent int) int {
 		end = i + 1
 	}
 	return end
+}
+
+func scanPythonHeaderLine(s, tripleQ string) (delta int, endsColon bool, nextTriple string, lineCont bool) {
+	inStr := byte(0)
+	escaped := false
+	lastCode := byte(0)
+	n := len(s)
+	for i := 0; i < n; i++ {
+		if tripleQ != "" {
+			if strings.HasPrefix(s[i:], tripleQ) {
+				tripleQ = ""
+				i += 2
+			}
+			continue
+		}
+		ch := s[i]
+		if inStr != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == inStr {
+				inStr = 0
+			}
+			continue
+		}
+		if strings.HasPrefix(s[i:], `"""`) {
+			tripleQ = `"""`
+			lastCode = '"'
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(s[i:], `'''`) {
+			tripleQ = `'''`
+			lastCode = '\''
+			i += 2
+			continue
+		}
+		if ch == '#' {
+			break
+		}
+		switch ch {
+		case '"', '\'':
+			inStr = ch
+			lastCode = ch
+		case '(', '[', '{':
+			delta++
+			lastCode = ch
+		case ')', ']', '}':
+			delta--
+			lastCode = ch
+		case ' ', '\t', '\r':
+		default:
+			lastCode = ch
+		}
+	}
+	return delta, tripleQ == "" && lastCode == ':', tripleQ, tripleQ == "" && lastCode == '\\'
 }
 
 func findBraceEnd(lines []string, startIdx int) int {
