@@ -2,8 +2,8 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -54,6 +54,7 @@ type Options struct {
 	ContextLines  int
 	BeforeLines   int
 	AfterLines    int
+	MaxDepth      int
 	NoFallback    bool
 	SymbolsOnly   bool
 }
@@ -79,6 +80,8 @@ type FileResult struct {
 	Matches   []Match       `json:"matches"`
 	Symbols   []lang.Symbol `json:"-"`
 	Lines     []string      `json:"-"`
+	enriched  bool
+	explicit  bool
 }
 
 type FallbackHint struct {
@@ -102,19 +105,52 @@ type Result struct {
 	Warnings     []string      `json:"warnings,omitempty"`
 }
 
+type foldNeedle struct {
+	needle  []byte
+	rareIdx int
+	rareLo  byte
+	rareHi  byte
+}
+
+func makeFoldNeedle(needleLower []byte) foldNeedle {
+	if len(needleLower) == 0 {
+		return foldNeedle{needle: needleLower}
+	}
+	idx := rarestByteOffset(needleLower)
+	lo := needleLower[idx]
+	hi := lo
+	if lo >= 'a' && lo <= 'z' {
+		hi = lo - 32
+	}
+	return foldNeedle{needle: needleLower, rareIdx: idx, rareLo: lo, rareHi: hi}
+}
+
+func makeFoldNeedles(list [][]byte) []foldNeedle {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]foldNeedle, len(list))
+	for i, b := range list {
+		out[i] = makeFoldNeedle(b)
+	}
+	return out
+}
+
 type compiledQuery struct {
-	raw        string
-	normalized string
-	re         *regexp.Regexp
-	literal    []byte
-	literalCI  []byte     // lowercased ASCII bytes for zero-alloc SIMD prefilter
-	required   [][]byte   // case-sensitive required substrings (all must match)
-	requiredCI [][]byte   // case-insensitive lowercased ASCII required substrings (all must match)
-	anyOfConj  [][][]byte // case-sensitive DNF alternation witnesses: at least one branch must match ALL its literals
-	anyOfConjCI [][][]byte // case-insensitive DNF alternation witnesses
-	exactAlt   [][]byte   // non-nil when query is a pure literal alternation (a|b|c) with !wordRegexp -> bypasses Go regexp completely!
-	wordRegexp bool
-	asciiCI    bool
+	raw         string
+	normalized  string
+	re          *regexp.Regexp
+	literal     []byte
+	literalCI   foldNeedle     // lowercased ASCII bytes + precomputed rare anchor
+	hasLitCI    bool
+	required    [][]byte       // case-sensitive required substrings (all must match)
+	requiredCI  []foldNeedle   // case-insensitive lowercased ASCII required substrings (all must match)
+	anyOfConj   [][][]byte     // case-sensitive DNF alternation witnesses: at least one branch must match ALL its literals
+	anyOfConjCI [][]foldNeedle // case-insensitive DNF alternation witnesses
+	exactAlt    [][]byte       // non-nil when query is a pure literal alternation (a|b|c) with !wordRegexp -> bypasses Go regexp completely!
+	exactAltCI  []foldNeedle
+	wordRegexp  bool
+	asciiCI     bool
 }
 
 func NormalizeRegex(pat string) string {
@@ -398,7 +434,8 @@ func compileQuery(pat string, fixed, wordRegexp, caseSensitive, ignoreCase bool)
 		if !ci {
 			cq.literal = []byte(pat)
 		} else if isASCII(pat) {
-			cq.literalCI = []byte(strings.ToLower(pat))
+			cq.literalCI = makeFoldNeedle([]byte(strings.ToLower(pat)))
+			cq.hasLitCI = true
 			cq.asciiCI = true
 		}
 	} else {
@@ -407,7 +444,8 @@ func compileQuery(pat string, fixed, wordRegexp, caseSensitive, ignoreCase bool)
 			if !ci {
 				cq.literal = []byte(cq.normalized)
 			} else if isASCII(cq.normalized) {
-				cq.literalCI = []byte(strings.ToLower(cq.normalized))
+				cq.literalCI = makeFoldNeedle([]byte(strings.ToLower(cq.normalized)))
+				cq.hasLitCI = true
 				cq.asciiCI = true
 			}
 		} else {
@@ -419,8 +457,13 @@ func compileQuery(pat string, fixed, wordRegexp, caseSensitive, ignoreCase bool)
 				plan := extractASTPrefilter(unfactorLiterals(parsed.Simplify()), ci)
 				if ci {
 					if len(plan.required) > 0 || len(plan.anyOfConj) > 0 {
-						cq.requiredCI = plan.required
-						cq.anyOfConjCI = plan.anyOfConj
+						cq.requiredCI = makeFoldNeedles(plan.required)
+						if len(plan.anyOfConj) > 0 {
+							cq.anyOfConjCI = make([][]foldNeedle, len(plan.anyOfConj))
+							for i, br := range plan.anyOfConj {
+								cq.anyOfConjCI[i] = makeFoldNeedles(br)
+							}
+						}
 						cq.asciiCI = true
 					}
 				} else {
@@ -429,6 +472,9 @@ func compileQuery(pat string, fixed, wordRegexp, caseSensitive, ignoreCase bool)
 				}
 				if !wordRegexp && len(plan.exactAlt) > 0 {
 					cq.exactAlt = plan.exactAlt
+					if ci {
+						cq.exactAltCI = makeFoldNeedles(plan.exactAlt)
+					}
 				}
 			}
 		}
@@ -462,10 +508,12 @@ func compileQuery(pat string, fixed, wordRegexp, caseSensitive, ignoreCase bool)
 		cq.anyOfConj = nil
 		cq.anyOfConjCI = nil
 		cq.exactAlt = nil
+		cq.exactAltCI = nil
 		if !ci {
 			cq.literal = []byte(pat)
 		} else if isASCII(pat) {
-			cq.literalCI = []byte(strings.ToLower(pat))
+			cq.literalCI = makeFoldNeedle([]byte(strings.ToLower(pat)))
+			cq.hasLitCI = true
 			cq.asciiCI = true
 		}
 	}
@@ -534,9 +582,9 @@ func matchFoldFull(slice, needleLower []byte, skipIdx int) bool {
 	return true
 }
 
-// indexASCIIFold returns the byte offset of the first case-insensitive ASCII occurrence, or -1.
-// Anchors on the rarest byte in needleLower using ARM64 NEON-accelerated bytes.IndexByte.
-func indexASCIIFold(haystack, needleLower []byte) int {
+// indexFoldNeedle returns the byte offset of the first case-insensitive ASCII occurrence using a precomputed rare byte anchor.
+func indexFoldNeedle(haystack []byte, fn foldNeedle) int {
+	needleLower := fn.needle
 	nlen := len(needleLower)
 	if nlen == 0 {
 		return 0
@@ -545,12 +593,9 @@ func indexASCIIFold(haystack, needleLower []byte) int {
 	if hlen < nlen {
 		return -1
 	}
-	rareIdx := rarestByteOffset(needleLower)
-	rareLo := needleLower[rareIdx]
-	rareHi := rareLo
-	if rareLo >= 'a' && rareLo <= 'z' {
-		rareHi = rareLo - 32
-	}
+	rareIdx := fn.rareIdx
+	rareLo := fn.rareLo
+	rareHi := fn.rareHi
 
 	// Valid anchor positions in haystack are [rareIdx, hlen - nlen + rareIdx + 1)
 	startOff := rareIdx
@@ -618,6 +663,10 @@ func indexASCIIFold(haystack, needleLower []byte) int {
 	}
 }
 
+func indexASCIIFold(haystack, needleLower []byte) int {
+	return indexFoldNeedle(haystack, makeFoldNeedle(needleLower))
+}
+
 func containsASCIIFold(haystack, needleLower []byte) bool {
 	return indexASCIIFold(haystack, needleLower) >= 0
 }
@@ -626,8 +675,8 @@ func queryPrefilterMatch(data []byte, q *compiledQuery) bool {
 	if q.literal != nil {
 		return bytes.Contains(data, q.literal)
 	}
-	if q.literalCI != nil {
-		return containsASCIIFold(data, q.literalCI)
+	if q.hasLitCI {
+		return indexFoldNeedle(data, q.literalCI) >= 0
 	}
 	if len(q.required) > 0 {
 		for _, req := range q.required {
@@ -638,7 +687,7 @@ func queryPrefilterMatch(data []byte, q *compiledQuery) bool {
 	}
 	if len(q.requiredCI) > 0 {
 		for _, req := range q.requiredCI {
-			if !containsASCIIFold(data, req) {
+			if indexFoldNeedle(data, req) < 0 {
 				return false
 			}
 		}
@@ -667,7 +716,7 @@ func queryPrefilterMatch(data []byte, q *compiledQuery) bool {
 		for _, branch := range q.anyOfConjCI {
 			allHit := true
 			for _, lit := range branch {
-				if !containsASCIIFold(data, lit) {
+				if indexFoldNeedle(data, lit) < 0 {
 					allHit = false
 					break
 				}
@@ -694,24 +743,29 @@ func findQueryMatchInLine(lineBytes []byte, q *compiledQuery) []int {
 			}
 			return nil
 		}
-		if q.literalCI != nil {
-			if idx := indexASCIIFold(lineBytes, q.literalCI); idx >= 0 {
-				return []int{idx, idx + len(q.literalCI)}
+		if q.hasLitCI {
+			if idx := indexFoldNeedle(lineBytes, q.literalCI); idx >= 0 {
+				return []int{idx, idx + len(q.literalCI.needle)}
 			}
 			return nil
 		}
 		if len(q.exactAlt) > 0 {
 			bestStart, bestEnd := -1, -1
-			for _, alt := range q.exactAlt {
-				var idx int
-				if q.asciiCI {
-					idx = indexASCIIFold(lineBytes, alt)
-				} else {
-					idx = bytes.Index(lineBytes, alt)
+			if q.asciiCI && len(q.exactAltCI) > 0 {
+				for _, alt := range q.exactAltCI {
+					idx := indexFoldNeedle(lineBytes, alt)
+					if idx >= 0 && (bestStart < 0 || idx < bestStart) {
+						bestStart = idx
+						bestEnd = idx + len(alt.needle)
+					}
 				}
-				if idx >= 0 && (bestStart < 0 || idx < bestStart) {
-					bestStart = idx
-					bestEnd = idx + len(alt)
+			} else {
+				for _, alt := range q.exactAlt {
+					idx := bytes.Index(lineBytes, alt)
+					if idx >= 0 && (bestStart < 0 || idx < bestStart) {
+						bestStart = idx
+						bestEnd = idx + len(alt)
+					}
 				}
 			}
 			if bestStart >= 0 {
@@ -734,6 +788,7 @@ func fastPrefilter(data []byte, queries []*compiledQuery) bool {
 
 type jumpWitness struct {
 	needle []byte
+	fold   foldNeedle
 	ci     bool
 }
 
@@ -742,37 +797,44 @@ type jumpWitness struct {
 func buildJumpWitnesses(queries []*compiledQuery) ([]jumpWitness, bool) {
 	var out []jumpWitness
 	seen := make(map[string]bool)
-	add := func(b []byte, ci bool) {
+	addCS := func(b []byte) {
 		if len(b) == 0 {
 			return
 		}
 		key := "0:" + string(b)
-		if ci {
-			key = "1:" + string(b)
-		}
 		if !seen[key] {
 			seen[key] = true
-			out = append(out, jumpWitness{needle: b, ci: ci})
+			out = append(out, jumpWitness{needle: b})
+		}
+	}
+	addCI := func(fn foldNeedle) {
+		if len(fn.needle) == 0 {
+			return
+		}
+		key := "1:" + string(fn.needle)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, jumpWitness{needle: fn.needle, fold: fn, ci: true})
 		}
 	}
 	for _, q := range queries {
 		switch {
 		case q.literal != nil:
-			add(q.literal, false)
-		case q.literalCI != nil:
-			add(q.literalCI, true)
+			addCS(q.literal)
+		case q.hasLitCI:
+			addCI(q.literalCI)
 		case len(q.required) > 0:
-			add(q.required[0], false)
+			addCS(q.required[0])
 		case len(q.requiredCI) > 0:
-			add(q.requiredCI[0], true)
+			addCI(q.requiredCI[0])
 		case len(q.anyOfConj) > 0:
 			for _, branch := range q.anyOfConj {
 				// branch is sorted longest-first, so branch[0] is the rarest/longest witness
-				add(branch[0], false)
+				addCS(branch[0])
 			}
 		case len(q.anyOfConjCI) > 0:
 			for _, branch := range q.anyOfConjCI {
-				add(branch[0], true)
+				addCI(branch[0])
 			}
 		default:
 			return nil, false
@@ -825,7 +887,7 @@ func scanMatchingLinesBytes(data []byte, relPath string, queries []*compiledQuer
 		nextPos := make([]int, len(witnesses))
 		for i, w := range witnesses {
 			if w.ci {
-				nextPos[i] = indexASCIIFold(body, w.needle)
+				nextPos[i] = indexFoldNeedle(body, w.fold)
 			} else {
 				nextPos[i] = bytes.Index(body, w.needle)
 			}
@@ -840,7 +902,7 @@ func scanMatchingLinesBytes(data []byte, relPath string, queries []*compiledQuer
 				if p >= 0 && p < curOff {
 					var rel int
 					if w.ci {
-						rel = indexASCIIFold(body[curOff:], w.needle)
+						rel = indexFoldNeedle(body[curOff:], w.fold)
 					} else {
 						rel = bytes.Index(body[curOff:], w.needle)
 					}
@@ -928,8 +990,10 @@ func matchExts(base string, exts []string) bool {
 }
 
 type fileCandidate struct {
-	absPath string
-	relPath string
+	absPath  string
+	relPath  string
+	regular  bool
+	explicit bool
 }
 
 // ValidateWalkRoots refuses accidental full-filesystem ("/") or bare "$HOME" directory walks unless allowRoot is true.
@@ -970,7 +1034,7 @@ func ValidateWalkRoots(roots []string, allowRoot bool) error {
 
 // walkParallel walks directory trees across multiple goroutines WITHOUT per-file lstat syscalls.
 // When multiple roots are passed and some are missing, missing roots are returned as warnings while valid roots still run.
-func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanned *atomic.Int64) (string, []string, error) {
+func walkParallel(roots []string, opts Options, out chan<- []fileCandidate, scanned *atomic.Int64) (string, []string, error) {
 	if len(roots) == 0 {
 		roots = []string{"."}
 	}
@@ -981,52 +1045,21 @@ func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanne
 		displayPfx string
 		dirAbs     string
 		dirRel     string
+		depth      int
 		ign        *ignore.Matcher
 	}
 
-	var dirWG sync.WaitGroup
-	dirCh := make(chan dirTask, 4096)
-	var overflowMu sync.Mutex
-	var overflow []dirTask
-
-	pushDir := func(t dirTask) {
-		dirWG.Add(1)
-		select {
-		case dirCh <- t:
-		default:
-			overflowMu.Lock()
-			overflow = append(overflow, t)
-			overflowMu.Unlock()
-		}
-	}
-
-	// Drain overflow in a lightweight pump if channel gets full
-	stopPump := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case <-stopPump:
-				return
-			default:
-				overflowMu.Lock()
-				if len(overflow) == 0 {
-					overflowMu.Unlock()
-					time.Sleep(50 * time.Microsecond)
-					continue
-				}
-				t := overflow[len(overflow)-1]
-				overflow = overflow[:len(overflow)-1]
-				overflowMu.Unlock()
-				dirCh <- t
-			}
-		}
-	}()
+	var stackMu sync.Mutex
+	stackCond := sync.NewCond(&stackMu)
+	var dirStack []dirTask
+	activeWorkers := 0
 
 	cwd, _ := os.Getwd()
 	multiRoot := len(roots) > 1
 	var warnings []string
 	var firstErr error
 	validRoots := 0
+	var rootFiles []fileCandidate
 
 	for _, r := range roots {
 		absRoot, err := filepath.Abs(r)
@@ -1061,7 +1094,7 @@ func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanne
 				rel = rel2
 			}
 			scanned.Add(1)
-			out <- fileCandidate{absPath: absRoot, relPath: filepath.ToSlash(rel)}
+			rootFiles = append(rootFiles, fileCandidate{absPath: absRoot, relPath: filepath.ToSlash(rel), regular: info.Mode().IsRegular(), explicit: true})
 			continue
 		}
 		pfx := ""
@@ -1076,26 +1109,73 @@ func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanne
 			}
 		}
 		ign := ignore.New(absRoot, opts.IncludeNoise, opts.IncludeHidden)
-		pushDir(dirTask{rootAbs: absRoot, displayPfx: pfx, dirAbs: absRoot, dirRel: "", ign: ign})
+		dirStack = append(dirStack, dirTask{rootAbs: absRoot, displayPfx: pfx, dirAbs: absRoot, dirRel: "", depth: 0, ign: ign})
+	}
+
+	if len(rootFiles) > 0 {
+		var regRootFiles []fileCandidate
+		for _, fc := range rootFiles {
+			if !fc.regular || len(rootFiles) <= 16 {
+				out <- []fileCandidate{fc}
+			} else {
+				regRootFiles = append(regRootFiles, fc)
+			}
+		}
+		if len(regRootFiles) > 0 {
+			out <- regRootFiles
+		}
 	}
 
 	if validRoots == 0 {
-		close(stopPump)
-		close(dirCh)
 		if firstErr != nil {
 			return primaryRoot, nil, firstErr
 		}
 		return primaryRoot, nil, fmt.Errorf("no valid search paths provided")
 	}
+	if len(dirStack) == 0 {
+		return primaryRoot, warnings, nil
+	}
 
-	walkWorkers := min(runtime.NumCPU(), 8)
+	explicitMatch := len(opts.ExtFilter) > 0 || len(opts.Globs) > 0
+	walkWorkers := min(runtime.NumCPU(), 10)
 	var wWG sync.WaitGroup
 	for w := 0; w < walkWorkers; w++ {
 		wWG.Add(1)
 		go func() {
 			defer wWG.Done()
-			for dt := range dirCh {
-				entries, err := os.ReadDir(dt.dirAbs)
+			const batchCap = 32
+			batch := make([]fileCandidate, 0, batchCap)
+			flush := func() {
+				if len(batch) > 0 {
+					out <- batch
+					batch = make([]fileCandidate, 0, batchCap)
+				}
+			}
+			for {
+				stackMu.Lock()
+				for len(dirStack) == 0 && activeWorkers > 0 {
+					stackCond.Wait()
+				}
+				if len(dirStack) == 0 {
+					stackMu.Unlock()
+					flush()
+					return
+				}
+				dt := dirStack[len(dirStack)-1]
+				dirStack = dirStack[:len(dirStack)-1]
+				activeWorkers++
+				stackMu.Unlock()
+
+				var entries []os.DirEntry
+				var err error
+				if f, oerr := os.Open(dt.dirAbs); oerr == nil {
+					entries, err = f.ReadDir(-1)
+					_ = f.Close()
+				} else {
+					err = oerr
+				}
+
+				var subDirs []dirTask
 				if err == nil {
 					activeIgn := dt.ign
 					if dt.dirRel != "" && !activeIgn.IncludeNoise {
@@ -1115,55 +1195,73 @@ func walkParallel(roots []string, opts Options, out chan<- fileCandidate, scanne
 						}
 					}
 
+					canDescend := opts.MaxDepth <= 0 || dt.depth+1 < opts.MaxDepth
 					for _, e := range entries {
 						base := e.Name()
 						rel := base
 						if dt.dirRel != "" {
 							rel = dt.dirRel + "/" + base
 						}
-						dispRel := rel
-						if dt.displayPfx != "" {
-							dispRel = dt.displayPfx + "/" + rel
-						}
-						full := filepath.Join(dt.dirAbs, base)
 						if e.IsDir() {
+							if !canDescend {
+								continue
+							}
 							if activeIgn.ShouldSkipDir(rel, base) {
 								continue
 							}
 							if len(opts.ExcludeGlobs) > 0 && matchGlobs(rel, base, opts.ExcludeGlobs) {
 								continue
 							}
-							pushDir(dirTask{rootAbs: dt.rootAbs, displayPfx: dt.displayPfx, dirAbs: full, dirRel: rel, ign: activeIgn})
+							subDirs = append(subDirs, dirTask{
+								rootAbs:    dt.rootAbs,
+								displayPfx: dt.displayPfx,
+								dirAbs:     filepath.Join(dt.dirAbs, base),
+								dirRel:     rel,
+								depth:      dt.depth + 1,
+								ign:        activeIgn,
+							})
 							continue
 						}
 						if !e.Type().IsRegular() {
 							continue
 						}
-						if !matchExts(base, opts.ExtFilter) {
+						if len(opts.ExtFilter) > 0 && !matchExts(base, opts.ExtFilter) {
 							continue
 						}
 						if len(opts.Globs) > 0 && !matchGlobs(rel, base, opts.Globs) {
 							continue
 						}
-						explicitMatch := len(opts.ExtFilter) > 0 || len(opts.Globs) > 0
 						if activeIgn.ShouldSkipFileNameWithExplicit(rel, base, explicitMatch) {
 							continue
 						}
 						if len(opts.ExcludeGlobs) > 0 && matchGlobs(rel, base, opts.ExcludeGlobs) {
 							continue
 						}
+						dispRel := rel
+						if dt.displayPfx != "" {
+							dispRel = dt.displayPfx + "/" + rel
+						}
 						scanned.Add(1)
-						out <- fileCandidate{absPath: full, relPath: dispRel}
+						batch = append(batch, fileCandidate{absPath: filepath.Join(dt.dirAbs, base), relPath: dispRel, regular: true})
+						if len(batch) >= batchCap {
+							flush()
+						}
 					}
 				}
-				dirWG.Done()
+
+				stackMu.Lock()
+				activeWorkers--
+				if len(subDirs) > 0 {
+					dirStack = append(dirStack, subDirs...)
+					stackCond.Broadcast()
+				} else if len(dirStack) == 0 && activeWorkers == 0 {
+					stackCond.Broadcast()
+				}
+				stackMu.Unlock()
 			}
 		}()
 	}
 
-	dirWG.Wait()
-	close(stopPump)
-	close(dirCh)
 	wWG.Wait()
 	return primaryRoot, warnings, nil
 }
@@ -1234,56 +1332,148 @@ func scoreFile(relPath string, dirty bool, matches []Match, includeTests bool) i
 	return score
 }
 
-func readFileBounded(path string, maxBytes int64, buf []byte) ([]byte, []byte, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, buf, false
-	}
-	defer f.Close()
+var readBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 64*1024)
+		return &b
+	},
+}
 
-	// Single 64KB initial read covers 95%+ of source/config files in 3 syscalls (open/read/close) with zero fstat!
-	const initChunk = 64 * 1024
-	if cap(buf) < initChunk {
-		buf = make([]byte, 0, initChunk)
+func getReadBuf() *[]byte {
+	return readBufPool.Get().(*[]byte)
+}
+
+func putReadBuf(bp *[]byte) {
+	if cap(*bp) <= 256*1024 {
+		*bp = (*bp)[:0]
+		readBufPool.Put(bp)
 	}
-	first := buf[:initChunk]
-	n, err := f.Read(first)
-	if n == 0 || (err != nil && err != io.EOF) {
-		return nil, buf, false
+}
+
+func sortFileResults(files []FileResult) {
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].Score != files[j].Score {
+			return files[i].Score > files[j].Score
+		}
+		if files[i].TotalHits != files[j].TotalHits {
+			return files[i].TotalHits > files[j].TotalHits
+		}
+		return files[i].RelPath < files[j].RelPath
+	})
+}
+
+// enrichTopFileSymbols iteratively enriches files[:limit] using exact block-comment/fence-aware
+// symbol extraction and globally re-sorts whenever false-positive quick-def scores drop,
+// guaranteeing exact global top-K parity with eager symbol extraction.
+func enrichTopFileSymbols(files []FileResult, maxBytes int64, limit int, includeTests bool) {
+	if limit > len(files) {
+		limit = len(files)
 	}
-	if ignore.IsBinary(first[:min(n, 512)]) {
-		return nil, buf, false
+	if limit <= 0 {
+		return
 	}
-	if err == io.EOF {
-		return first[:n], buf, true
-	}
-	// On darwin/linux local regular files, a short read < 64KB reaches EOF without needing fstat or a second read syscall.
-	if n < initChunk && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
-		return first[:n], buf, true
+	enrichOne := func(f *FileResult, buf []byte) ([]byte, bool) {
+		f.enriched = true
+		if !lang.HasSymbols(f.RelPath) || len(f.Matches) == 0 {
+			return buf, false
+		}
+		var data []byte
+		var ok bool
+		fileMaxBytes := maxBytes
+		if f.explicit && fileMaxBytes < 32*1024*1024 {
+			fileMaxBytes = 32 * 1024 * 1024
+		}
+		data, buf, ok = readFileBounded(f.Path, fileMaxBytes, buf, true)
+		if !ok || len(data) == 0 {
+			return buf, false
+		}
+		lines := strings.Split(string(data), "\n")
+		syms := lang.ExtractSymbols(f.RelPath, lines)
+		f.Symbols = syms
+		defChanged := false
+		for i := range f.Matches {
+			m := &f.Matches[i]
+			prevDef := m.IsDef
+			m.IsDef = false
+			m.Enclosing = nil
+			if len(syms) > 0 {
+				if def := lang.IsDefinitionLine(syms, m.LineNum); def != nil {
+					m.IsDef = true
+					m.Enclosing = def
+				} else if enc := lang.EnclosingSymbol(syms, m.LineNum); enc != nil {
+					m.Enclosing = enc
+				}
+			}
+			if m.IsDef != prevDef {
+				defChanged = true
+			}
+		}
+		if defChanged {
+			f.Score = scoreFile(f.RelPath, f.Dirty, f.Matches, includeTests)
+		}
+		return buf, defChanged
 	}
 
-	fi, serr := f.Stat()
-	if serr != nil {
-		return nil, buf, false
+	pending := make([]int, 0, limit)
+	for {
+		pending = pending[:0]
+		for i := 0; i < limit; i++ {
+			if !files[i].enriched {
+				pending = append(pending, i)
+			}
+		}
+		if len(pending) == 0 {
+			return
+		}
+
+		var anyChanged atomic.Bool
+		if len(pending) <= 4 {
+			bp := getReadBuf()
+			buf := *bp
+			for _, fi := range pending {
+				var ch bool
+				buf, ch = enrichOne(&files[fi], buf)
+				if ch {
+					anyChanged.Store(true)
+				}
+			}
+			*bp = buf
+			putReadBuf(bp)
+		} else {
+			workers := min(runtime.NumCPU(), min(8, len(pending)))
+			var idx atomic.Int64
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					bp := getReadBuf()
+					buf := *bp
+					defer func() {
+						*bp = buf
+						putReadBuf(bp)
+					}()
+					for {
+						pi := int(idx.Add(1) - 1)
+						if pi >= len(pending) {
+							return
+						}
+						var ch bool
+						buf, ch = enrichOne(&files[pending[pi]], buf)
+						if ch {
+							anyChanged.Store(true)
+						}
+					}
+				}()
+			}
+			wg.Wait()
+		}
+
+		if !anyChanged.Load() {
+			return
+		}
+		sortFileResults(files)
 	}
-	sz := fi.Size()
-	if sz <= int64(n) {
-		return first[:n], buf, true
-	}
-	if maxBytes > 0 && sz > maxBytes {
-		return nil, buf, false
-	}
-	if int64(cap(buf)) < sz {
-		buf = make([]byte, sz)
-		copy(buf, first[:n])
-	} else {
-		buf = buf[:sz]
-	}
-	rem, rerr := io.ReadFull(f, buf[n:])
-	if rerr != nil && rerr != io.EOF && rerr != io.ErrUnexpectedEOF {
-		return nil, buf, false
-	}
-	return buf[:n+rem], buf, true
 }
 
 // Search executes a pipelined, parallel, relevance-ranked, symbol-aware search.
@@ -1309,27 +1499,41 @@ func Search(opts Options) (*Result, error) {
 	}
 	primaryRoot, _ := filepath.Abs(opts.Paths[0])
 
-	// Launch git dirty lookup IN PARALLEL so it adds 0ms to critical path
+	// Launch git dirty lookup lazily after 10ms on cache miss so sub-10ms searches never pay git fork+exec latency.
+	dirtyMap, dirtyCached := ignore.GitDirtyFilesCachedOnly(primaryRoot)
 	var dirtyFiles map[string]bool
-	var dirtyWG sync.WaitGroup
-	dirtyWG.Add(1)
-	go func() {
-		defer dirtyWG.Done()
-		dirtyFiles = ignore.GitDirtyFiles(primaryRoot)
-	}()
+	dirtyCtx, dirtyCancel := context.WithCancel(context.Background())
+	defer dirtyCancel()
+	var dirtyDone chan struct{}
+	if !dirtyCached {
+		dirtyDone = make(chan struct{})
+		go func(root string) {
+			defer close(dirtyDone)
+			timer := time.NewTimer(10 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-dirtyCtx.Done():
+				return
+			case <-timer.C:
+			}
+			dirtyFiles = ignore.GitDirtyFilesContext(dirtyCtx, root)
+		}(primaryRoot)
+	}
 
-	candCh := make(chan fileCandidate, 1024)
+	candCh := make(chan []fileCandidate, 128)
 	var scanned atomic.Int64
 	var walkErr error
 	var walkWarnings []string
 	var walkRoot string
-	var allCandidates []fileCandidate // kept only if needed for fallback (capped)
-	var candMu sync.Mutex
 
 	witnesses, canJump := buildJumpWitnesses(queries)
 
-	// Start scanner workers IMMEDIATELY while directory walk streams candidates
+	// Start scanner workers IMMEDIATELY while directory walk streams batched candidates
 	workers := min(runtime.NumCPU(), 16)
+	collectFallback := !opts.NoFallback && !opts.InvertMatch && len(opts.Patterns) == 1
+	workerCands := make([][]fileCandidate, workers)
+	perWorkerCap := 25000/max(1, workers) + 1
+
 	type scanOut struct {
 		fr       FileResult
 		rawBytes int
@@ -1338,110 +1542,137 @@ func Search(opts Options) (*Result, error) {
 	maxBytes := int64(4 * 1024 * 1024)
 	if opts.IncludeNoise || opts.IncludeHidden || len(opts.ExtFilter) > 0 || len(opts.Globs) > 0 {
 		maxBytes = 32 * 1024 * 1024
-	} else if len(opts.Paths) == 1 {
-		if fi, serr := os.Stat(primaryRoot); serr == nil && !fi.IsDir() {
-			maxBytes = 32 * 1024 * 1024
-		}
 	}
+
+	needLines := opts.Mode == ModeScope || opts.ContextLines > 0 || opts.BeforeLines > 0 || opts.AfterLines > 0
+	eagerSyms := needLines || opts.Mode == ModeJSON || opts.SymbolsOnly
 
 	var scanWG sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		scanWG.Add(1)
+		workerIdx := w
 		go func() {
 			defer scanWG.Done()
-			buf := make([]byte, 0, 64*1024)
-			for fc := range candCh {
-				if !opts.NoFallback && !opts.InvertMatch && len(opts.Patterns) == 1 {
-					candMu.Lock()
-					if len(allCandidates) < 25000 {
-						allCandidates = append(allCandidates, fc)
+			bp := getReadBuf()
+			buf := *bp
+			defer func() {
+				*bp = buf
+				putReadBuf(bp)
+			}()
+			var localCands []fileCandidate
+			for batch := range candCh {
+				if collectFallback && len(localCands) < perWorkerCap {
+					rem := perWorkerCap - len(localCands)
+					if len(batch) <= rem {
+						localCands = append(localCands, batch...)
+					} else {
+						localCands = append(localCands, batch[:rem]...)
 					}
-					candMu.Unlock()
 				}
-				var data []byte
-				var ok bool
-				data, buf, ok = readFileBounded(fc.absPath, maxBytes, buf)
-				if !ok || len(data) == 0 {
-					continue
-				}
-				if !opts.InvertMatch && !fastPrefilter(data, queries) {
-					continue
-				}
+				for _, fc := range batch {
+					var data []byte
+					var ok bool
+					fileMaxBytes := maxBytes
+					if fc.explicit && fileMaxBytes < 32*1024*1024 {
+						fileMaxBytes = 32 * 1024 * 1024
+					}
+					data, buf, ok = readFileBounded(fc.absPath, fileMaxBytes, buf, fc.regular)
+					if !ok || len(data) == 0 {
+						continue
+					}
+					if !opts.InvertMatch && !fastPrefilter(data, queries) {
+						continue
+					}
 
-				var matches []Match
-				rawBytes := 0
-				var lines []string
-				if opts.InvertMatch {
-					lines = strings.Split(string(data), "\n")
-					scanLines := lines
-					if len(scanLines) > 0 && scanLines[len(scanLines)-1] == "" && data[len(data)-1] == '\n' {
-						scanLines = scanLines[:len(scanLines)-1]
-					}
-					for idx, line := range scanLines {
-						hitAny := false
-						for _, q := range queries {
-							if q.re.FindStringIndex(line) != nil {
-								hitAny = true
-								break
+					var matches []Match
+					rawBytes := 0
+					var lines []string
+					if opts.InvertMatch {
+						lines = strings.Split(string(data), "\n")
+						scanLines := lines
+						if len(scanLines) > 0 && scanLines[len(scanLines)-1] == "" && data[len(data)-1] == '\n' {
+							scanLines = scanLines[:len(scanLines)-1]
+						}
+						for idx, line := range scanLines {
+							hitAny := false
+							for _, q := range queries {
+								if q.re.FindStringIndex(line) != nil {
+									hitAny = true
+									break
+								}
+							}
+							if !hitAny {
+								matches = append(matches, Match{
+									LineNum:  idx + 1,
+									Col:      0,
+									MatchEnd: min(len(line), 16),
+									Text:     line,
+								})
+								rawBytes += len(fc.relPath) + 7 + len(line)
 							}
 						}
-						if !hitAny {
-							matches = append(matches, Match{
-								LineNum:  idx + 1,
-								Col:      0,
-								MatchEnd: min(len(line), 16),
-								Text:     line,
-							})
-							rawBytes += len(fc.relPath) + 7 + len(line)
-						}
+					} else {
+						matches, rawBytes = scanMatchingLinesBytes(data, fc.relPath, queries, witnesses, canJump)
 					}
-				} else {
-					matches, rawBytes = scanMatchingLinesBytes(data, fc.relPath, queries, witnesses, canJump)
-				}
-				if len(matches) == 0 {
-					continue
-				}
+					if len(matches) == 0 {
+						continue
+					}
 
-				needLines := opts.Mode == ModeScope || opts.ContextLines > 0 || opts.BeforeLines > 0 || opts.AfterLines > 0
-				needSyms := lang.HasSymbols(fc.relPath)
-				if (needLines || needSyms) && lines == nil {
-					lines = strings.Split(string(data), "\n")
-				}
-				var syms []lang.Symbol
-				if needSyms {
-					syms = lang.ExtractSymbols(fc.relPath, lines)
-				}
-				var filtered []Match
-				for i := range matches {
-					m := &matches[i]
-					if len(syms) > 0 {
-						if def := lang.IsDefinitionLine(syms, m.LineNum); def != nil {
-							m.IsDef = true
-							m.Enclosing = def
-						} else if enc := lang.EnclosingSymbol(syms, m.LineNum); enc != nil {
-							m.Enclosing = enc
+					var syms []lang.Symbol
+					var filtered []Match
+					enrichNow := eagerSyms || !fc.regular
+					if enrichNow {
+						needSyms := lang.HasSymbols(fc.relPath)
+						if (needLines || needSyms) && lines == nil {
+							lines = strings.Split(string(data), "\n")
 						}
+						if needSyms {
+							syms = lang.ExtractSymbols(fc.relPath, lines)
+						}
+						for i := range matches {
+							m := &matches[i]
+							if len(syms) > 0 {
+								if def := lang.IsDefinitionLine(syms, m.LineNum); def != nil {
+									m.IsDef = true
+									m.Enclosing = def
+								} else if enc := lang.EnclosingSymbol(syms, m.LineNum); enc != nil {
+									m.Enclosing = enc
+								}
+							}
+							if !opts.SymbolsOnly || m.IsDef {
+								filtered = append(filtered, *m)
+							}
+						}
+					} else {
+						if lang.HasSymbols(fc.relPath) {
+							for i := range matches {
+								matches[i].IsDef = lang.IsQuickDefLine(fc.relPath, matches[i].Text)
+							}
+						}
+						filtered = matches
 					}
-					if !opts.SymbolsOnly || m.IsDef {
-						filtered = append(filtered, *m)
+					if len(filtered) == 0 {
+						continue
 					}
-				}
-				if len(filtered) == 0 {
-					continue
-				}
 
-				fr := FileResult{
-					Path:      fc.absPath,
-					RelPath:   fc.relPath,
-					Lang:      lang.Detect(fc.relPath).Name,
-					TotalHits: len(filtered),
-					Matches:   filtered,
-					Symbols:   syms,
+					fr := FileResult{
+						Path:      fc.absPath,
+						RelPath:   fc.relPath,
+						Lang:      lang.Detect(fc.relPath).Name,
+						TotalHits: len(filtered),
+						Matches:   filtered,
+						Symbols:   syms,
+						enriched:  enrichNow,
+						explicit:  fc.explicit,
+					}
+					if needLines {
+						fr.Lines = lines
+					}
+					outCh <- scanOut{fr: fr, rawBytes: rawBytes}
 				}
-				if needLines {
-					fr.Lines = lines
-				}
-				outCh <- scanOut{fr: fr, rawBytes: rawBytes}
+			}
+			if collectFallback && len(localCands) > 0 {
+				workerCands[workerIdx] = localCands
 			}
 		}()
 	}
@@ -1463,23 +1694,49 @@ func Search(opts Options) (*Result, error) {
 	}
 
 	if walkErr != nil {
+		dirtyCancel()
 		return nil, walkErr
 	}
 
-	dirtyWG.Wait()
+	if !dirtyCached {
+		scanElapsed := time.Since(start)
+		needDirty := (len(files) > 1 || (len(files) == 0 && collectFallback)) && scanElapsed >= 10*time.Millisecond
+		if !needDirty {
+			dirtyCancel()
+			ignore.TriggerAsyncDirtyRefresh(primaryRoot)
+		} else {
+			grace := min(scanElapsed/4, 15*time.Millisecond)
+			select {
+			case <-dirtyDone:
+				dirtyMap = dirtyFiles
+			case <-time.After(grace):
+				dirtyCancel()
+				select {
+				case <-dirtyDone:
+					dirtyMap = dirtyFiles
+				default:
+					ignore.TriggerAsyncDirtyRefresh(primaryRoot)
+				}
+			}
+		}
+	}
+
 	for i := range files {
-		files[i].Dirty = dirtyFiles != nil && dirtyFiles[files[i].RelPath]
+		files[i].Dirty = dirtyMap != nil && dirtyMap[files[i].RelPath]
 		files[i].Score = scoreFile(files[i].RelPath, files[i].Dirty, files[i].Matches, opts.IncludeTests)
 	}
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].Score != files[j].Score {
-			return files[i].Score > files[j].Score
+	sortFileResults(files)
+
+	if !eagerSyms && len(files) > 0 {
+		enrichLimit := max(96, opts.BudgetTokens/10)
+		if opts.Mode == ModeFiles {
+			enrichLimit = max(128, opts.BudgetTokens/8)
 		}
-		if files[i].TotalHits != files[j].TotalHits {
-			return files[i].TotalHits > files[j].TotalHits
+		if enrichLimit > len(files) {
+			enrichLimit = len(files)
 		}
-		return files[i].RelPath < files[j].RelPath
-	})
+		enrichTopFileSymbols(files, maxBytes, enrichLimit, opts.IncludeTests)
+	}
 
 	if walkRoot != "" {
 		primaryRoot = walkRoot
@@ -1513,8 +1770,18 @@ func Search(opts Options) (*Result, error) {
 		Warnings:     walkWarnings,
 	}
 
-	if len(files) == 0 && !opts.NoFallback && !opts.InvertMatch && len(opts.Patterns) == 1 && len(allCandidates) > 0 {
-		res.Fallback = runZeroHitFallback(opts.Patterns[0], allCandidates, dirtyFiles, opts)
+	if len(files) == 0 && collectFallback {
+		var allCandidates []fileCandidate
+		for _, wc := range workerCands {
+			for _, fc := range wc {
+				if fc.regular {
+					allCandidates = append(allCandidates, fc)
+				}
+			}
+		}
+		if len(allCandidates) > 0 {
+			res.Fallback = runZeroHitFallback(opts.Patterns[0], allCandidates, dirtyMap, opts)
+		}
 	}
 
 	res.ElapsedMs = float64(time.Since(start).Microseconds()) / 1000.0
@@ -1641,7 +1908,7 @@ func runZeroHitFallback(pattern string, candidates []fileCandidate, dirtyFiles m
 					}
 				}
 				sort.Slice(reqs, func(i, j int) bool { return len(reqs[i]) > len(reqs[j]) })
-				cq.requiredCI = reqs
+				cq.requiredCI = makeFoldNeedles(reqs)
 				cqFlex = cq
 			}
 		}
@@ -1683,7 +1950,7 @@ func runZeroHitFallback(pattern string, candidates []fileCandidate, dirtyFiles m
 				for fc := range jobs {
 					var data []byte
 					var ok bool
-					data, buf, ok = readFileBounded(fc.absPath, 2*1024*1024, buf)
+					data, buf, ok = readFileBounded(fc.absPath, 2*1024*1024, buf, fc.regular)
 					if !ok || len(data) == 0 {
 						continue
 					}
@@ -1923,7 +2190,7 @@ func fuzzySymbolSuggestions(pattern string, candidates []fileCandidate, dirtyFil
 			for fc := range jobs {
 				var data []byte
 				var ok bool
-				data, buf, ok = readFileBounded(fc.absPath, 192*1024, buf)
+				data, buf, ok = readFileBounded(fc.absPath, 192*1024, buf, fc.regular)
 				if !ok || len(data) == 0 {
 					continue
 				}
@@ -1994,48 +2261,66 @@ func BuildRepoMap(root string, opts Options) ([]RepoMapEntry, float64, error) {
 	}
 	absRoot, _ := filepath.Abs(root)
 
+	dirtyMap, dirtyCached := ignore.GitDirtyFilesCachedOnly(absRoot)
 	var dirty map[string]bool
-	var dWG sync.WaitGroup
-	dWG.Add(1)
-	go func() {
-		defer dWG.Done()
-		dirty = ignore.GitDirtyFiles(absRoot)
-	}()
+	dirtyCtx, dirtyCancel := context.WithCancel(context.Background())
+	defer dirtyCancel()
+	var dirtyDone chan struct{}
+	if !dirtyCached {
+		dirtyDone = make(chan struct{})
+		go func(root string) {
+			defer close(dirtyDone)
+			if opts.MaxDepth > 0 && opts.MaxDepth <= 3 {
+				timer := time.NewTimer(10 * time.Millisecond)
+				defer timer.Stop()
+				select {
+				case <-dirtyCtx.Done():
+					return
+				case <-timer.C:
+				}
+			}
+			dirty = ignore.GitDirtyFilesContext(dirtyCtx, root)
+		}(absRoot)
+	}
 
-	candCh := make(chan fileCandidate, 1024)
+	candCh := make(chan []fileCandidate, 128)
 	var scanned atomic.Int64
 	out := make(chan RepoMapEntry, 256)
 
-	workers := min(runtime.NumCPU(), 12)
+	workers := min(runtime.NumCPU(), 14)
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			buf := make([]byte, 0, 64*1024)
-			for fc := range candCh {
-				var data []byte
-				var ok bool
-				data, buf, ok = readFileBounded(fc.absPath, 2*1024*1024, buf)
-				if !ok {
-					continue
-				}
-				lines := strings.Split(string(data), "\n")
-				syms := lang.ExtractSymbols(fc.relPath, lines)
-				var top []string
-				for _, s := range syms {
-					if s.Depth <= 4 || s.Kind == "class" || s.Kind == "type" || s.Kind == "func" || s.Kind == "h1" || s.Kind == "h2" {
-						top = append(top, s.Name)
-						if len(top) >= 6 {
-							break
-						}
+			bp := getReadBuf()
+			buf := *bp
+			defer func() {
+				*bp = buf
+				putReadBuf(bp)
+			}()
+			for batch := range candCh {
+				for _, fc := range batch {
+					var data []byte
+					var ok bool
+					data, buf, ok = readFileBounded(fc.absPath, 2*1024*1024, buf, fc.regular)
+					if !ok {
+						continue
 					}
-				}
-				out <- RepoMapEntry{
-					RelPath: fc.relPath,
-					Lang:    lang.Detect(fc.relPath).Name,
-					Lines:   len(lines),
-					TopSyms: top,
+					spec := lang.Detect(fc.relPath)
+					var top []string
+					var lineCount int
+					if lang.HasSymbols(fc.relPath) {
+						top, lineCount = lang.ExtractTopSymbolNames(fc.relPath, data, 6)
+					} else {
+						lineCount = bytes.Count(data, []byte{'\n'}) + 1
+					}
+					out <- RepoMapEntry{
+						RelPath: fc.relPath,
+						Lang:    spec.Name,
+						Lines:   lineCount,
+						TopSyms: top,
+					}
 				}
 			}
 		}()
@@ -2054,11 +2339,29 @@ func BuildRepoMap(root string, opts Options) ([]RepoMapEntry, float64, error) {
 		entries = append(entries, e)
 	}
 	if walkErr != nil {
+		dirtyCancel()
 		return nil, 0, walkErr
 	}
-	dWG.Wait()
+	if !dirtyCached {
+		scanElapsed := time.Since(start)
+		grace := 50 * time.Millisecond
+		if opts.MaxDepth > 0 && opts.MaxDepth <= 3 {
+			grace = min(scanElapsed/2, 10*time.Millisecond)
+		}
+		select {
+		case <-dirtyDone:
+		case <-time.After(grace):
+			dirtyCancel()
+		}
+		select {
+		case <-dirtyDone:
+			dirtyMap = dirty
+		default:
+			ignore.TriggerAsyncDirtyRefresh(absRoot)
+		}
+	}
 	for i := range entries {
-		entries[i].Dirty = dirty != nil && dirty[entries[i].RelPath]
+		entries[i].Dirty = dirtyMap != nil && dirtyMap[entries[i].RelPath]
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].Dirty != entries[j].Dirty {

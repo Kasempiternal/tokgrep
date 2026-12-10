@@ -127,6 +127,47 @@ func FormatResult(res *engine.Result, opts engine.Options) string {
 	return formatCompactMode(&b, res, budgetTok, maxLine, opts.MaxPerFile, beforeCtx, afterCtx)
 }
 
+func containsWordASCII(haystack, needle string) bool {
+	if needle == "" || len(haystack) < len(needle) {
+		return false
+	}
+	isWord := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	for off := 0; off+len(needle) <= len(haystack); {
+		idx := strings.Index(haystack[off:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		end := pos + len(needle)
+		leftOK := pos == 0 || !isWord(haystack[pos-1])
+		rightOK := end == len(haystack) || !isWord(haystack[end])
+		if leftOK && rightOK {
+			return true
+		}
+		off = pos + 1
+	}
+	return false
+}
+
+func compactEncTag(m engine.Match, snip, lastEnc string) (string, string) {
+	if m.Enclosing == nil || m.IsDef {
+		return "", ""
+	}
+	name := m.Enclosing.Name
+	if name == "" {
+		return "", lastEnc
+	}
+	if name == lastEnc {
+		return "", lastEnc
+	}
+	if containsWordASCII(snip, name) {
+		return "", ""
+	}
+	return " [" + name + "]", name
+}
+
 func formatLeanMicro(res *engine.Result, maxLine int) string {
 	var b strings.Builder
 	for _, f := range res.Files {
@@ -138,22 +179,30 @@ func formatLeanMicro(res *engine.Result, maxLine int) string {
 			}
 			return ordered[i].LineNum < ordered[j].LineNum
 		})
-		dirtyTag := ""
+		dirtyMark := ""
 		if f.Dirty {
-			dirtyTag = " [dirty]"
+			dirtyMark = "*"
 		}
-		for _, m := range ordered {
+		if len(ordered) == 1 {
+			m := ordered[0]
 			defStar := ""
 			if m.IsDef {
 				defStar = "★"
 			}
-			encTag := ""
-			if m.Enclosing != nil && !m.IsDef {
-				encTag = fmt.Sprintf(" [%s %s]", m.Enclosing.Kind, m.Enclosing.Name)
-			}
 			lead := leadingSpaces(m.Text)
 			snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-lead), max(0, m.MatchEnd-lead), maxLine)
-			fmt.Fprintf(&b, "%s:L%d%s%s%s: %s\n", f.RelPath, m.LineNum, defStar, dirtyTag, encTag, snip)
+			encTag, _ := compactEncTag(m, snip, "")
+			fmt.Fprintf(&b, "%s%s:L%d%s%s: %s\n", f.RelPath, dirtyMark, m.LineNum, defStar, encTag, snip)
+			continue
+		}
+		fmt.Fprintf(&b, "%s%s:\n", f.RelPath, dirtyMark)
+		lastEnc := ""
+		for _, m := range ordered {
+			lead := leadingSpaces(m.Text)
+			snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-lead), max(0, m.MatchEnd-lead), maxLine)
+			var encTag string
+			encTag, lastEnc = compactEncTag(m, snip, lastEnc)
+			fmt.Fprintf(&b, "  %s%s: %s\n", formatHitLineTag(m), encTag, snip)
 		}
 	}
 	return b.String()
@@ -234,7 +283,6 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 		if f.Dirty {
 			dirtyTag = " [dirty]"
 		}
-		fmt.Fprintf(&chunk, "\n%s (%d)%s\n", f.RelPath, f.TotalHits, dirtyTag)
 
 		ordered := make([]engine.Match, len(f.Matches))
 		copy(ordered, f.Matches)
@@ -249,54 +297,67 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 			})
 		}
 
-		limit := min(maxPerFile, len(ordered))
-		if (beforeCtx > 0 || afterCtx > 0) && len(f.Lines) > 0 {
-			hitMap := make(map[int]engine.Match, limit)
-			printed := make(map[int]bool)
-			for i := 0; i < limit; i++ {
-				m := ordered[i]
-				hitMap[m.LineNum] = m
-				lo := max(1, m.LineNum-beforeCtx)
-				hi := min(len(f.Lines), m.LineNum+afterCtx)
-				for ln := lo; ln <= hi; ln++ {
-					printed[ln] = true
-				}
+		if beforeCtx == 0 && afterCtx == 0 && len(ordered) == 1 && f.TotalHits == 1 {
+			m := ordered[0]
+			lead := leadingSpaces(m.Text)
+			snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-lead), max(0, m.MatchEnd-lead), maxLine)
+			encTag, _ := compactEncTag(m, snip, "")
+			dirtyMark := ""
+			if f.Dirty {
+				dirtyMark = "*"
 			}
-			var lns []int
-			for ln := range printed {
-				lns = append(lns, ln)
-			}
-			sort.Ints(lns)
-			prev := 0
-			for _, ln := range lns {
-				if prev > 0 && ln > prev+1 {
-					chunk.WriteString("  --\n")
-				}
-				if m, ok := hitMap[ln]; ok {
-					encTag := ""
-					if m.Enclosing != nil && !m.IsDef {
-						encTag = fmt.Sprintf(" [%s %s]", m.Enclosing.Kind, m.Enclosing.Name)
-					}
-					snip := SnippetWindow(f.Lines[ln-1], m.Col, m.MatchEnd, maxLine)
-					fmt.Fprintf(&chunk, "> %s%s: %s\n", formatHitLineTag(m), encTag, snip)
-				} else {
-					fmt.Fprintf(&chunk, "  L%d: %s\n", ln, SnippetWindow(f.Lines[ln-1], 0, 0, maxLine))
-				}
-				prev = ln
-			}
+			fmt.Fprintf(&chunk, "%s%s:%s%s: %s\n", f.RelPath, dirtyMark, formatHitLineTag(m), encTag, snip)
 		} else {
-			for i := 0; i < limit; i++ {
-				m := ordered[i]
-				encTag := ""
-				if m.Enclosing != nil && !m.IsDef {
-					encTag = fmt.Sprintf(" [%s %s]", m.Enclosing.Kind, m.Enclosing.Name)
+			fmt.Fprintf(&chunk, "\n%s (%d)%s\n", f.RelPath, f.TotalHits, dirtyTag)
+
+			limit := min(maxPerFile, len(ordered))
+			if (beforeCtx > 0 || afterCtx > 0) && len(f.Lines) > 0 {
+				hitMap := make(map[int]engine.Match, limit)
+				printed := make(map[int]bool)
+				for i := 0; i < limit; i++ {
+					m := ordered[i]
+					hitMap[m.LineNum] = m
+					lo := max(1, m.LineNum-beforeCtx)
+					hi := min(len(f.Lines), m.LineNum+afterCtx)
+					for ln := lo; ln <= hi; ln++ {
+						printed[ln] = true
+					}
 				}
-				snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-leadingSpaces(m.Text)), max(0, m.MatchEnd-leadingSpaces(m.Text)), maxLine)
-				fmt.Fprintf(&chunk, "  %s%s: %s\n", formatHitLineTag(m), encTag, snip)
+				var lns []int
+				for ln := range printed {
+					lns = append(lns, ln)
+				}
+				sort.Ints(lns)
+				prev := 0
+				lastEnc := ""
+				for _, ln := range lns {
+					if prev > 0 && ln > prev+1 {
+						chunk.WriteString("  --\n")
+					}
+					if m, ok := hitMap[ln]; ok {
+						snip := SnippetWindow(f.Lines[ln-1], m.Col, m.MatchEnd, maxLine)
+						var encTag string
+						encTag, lastEnc = compactEncTag(m, snip, lastEnc)
+						fmt.Fprintf(&chunk, "> %s%s: %s\n", formatHitLineTag(m), encTag, snip)
+					} else {
+						fmt.Fprintf(&chunk, "  L%d: %s\n", ln, SnippetWindow(f.Lines[ln-1], 0, 0, maxLine))
+					}
+					prev = ln
+				}
+			} else {
+				lastEnc := ""
+				for i := 0; i < limit; i++ {
+					m := ordered[i]
+					lead := leadingSpaces(m.Text)
+					snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-lead), max(0, m.MatchEnd-lead), maxLine)
+					var encTag string
+					encTag, lastEnc = compactEncTag(m, snip, lastEnc)
+					fmt.Fprintf(&chunk, "  %s%s: %s\n", formatHitLineTag(m), encTag, snip)
+				}
 			}
-		}
-		if len(ordered) > limit {
-			fmt.Fprintf(&chunk, "  ... +%d more in file\n", len(ordered)-limit)
+			if len(ordered) > limit {
+				fmt.Fprintf(&chunk, "  ... +%d more in file\n", len(ordered)-limit)
+			}
 		}
 
 		if shownFiles > 0 && EstimateTokens(b.String())+EstimateTokens(chunk.String()) > softLimit {

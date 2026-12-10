@@ -79,9 +79,62 @@ func TestAncestorGitignoreAndBundleSuffixes(t *testing.T) {
 			t.Fatalf("expected Apple bundle dir %s to be skipped", bundle)
 		}
 	}
-	for _, extFile := range []string{"voice.m4a", "icon.heic", "release.ipa", "scene.usdz", "model.blend"} {
+	for _, extFile := range []string{"voice.m4a", "icon.heic", "release.ipa", "scene.usdz", "model.blend", "weights.sha256", "sum.md5"} {
 		if !m.ShouldSkipFileName(extFile, extFile) {
-			t.Fatalf("expected media/binary asset %s to be skipped", extFile)
+			t.Fatalf("expected media/binary/checksum asset %s to be skipped", extFile)
 		}
+	}
+	if m.ShouldSkipFileNameWithExplicit("weights.sha256", "weights.sha256", true) {
+		t.Fatal("expected explicit --ext/-g match to override default checksum exclusion")
+	}
+}
+
+func TestIndexedGitignoreRulesNegationsAndSubpaths(t *testing.T) {
+	root := t.TempDir()
+	gi := "cache/\n*.log\n!important.log\nfoo/bar/\n*secret*\npre*suf\nvendor_gen/**\n**/snap_out\n"
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(gi), 0644); err != nil {
+		t.Fatal(err)
+	}
+	m := New(root, false, false)
+
+	cases := []struct {
+		rel   string
+		base  string
+		isDir bool
+		want  bool
+	}{
+		{"a/cache", "cache", true, true},
+		{"a/cache", "cache", false, false}, // dirOnly rule must not match files
+		{"a/debug.log", "debug.log", false, true},
+		{"a/important.log", "important.log", false, false}, // negation overrides O(1) ext map
+		{"x/foo/bar", "bar", true, true},                   // ruleExactSubpath
+		{"a/my_secret_key.txt", "my_secret_key.txt", false, true},
+		{"a/pre_mid_suf", "pre_mid_suf", false, true},
+		{"vendor_gen/a/b.go", "b.go", false, true},
+		{"deep/snap_out", "snap_out", true, true},
+	}
+	for _, tc := range cases {
+		var got bool
+		if tc.isDir {
+			got = m.ShouldSkipDir(tc.rel, tc.base)
+		} else {
+			got = m.ShouldSkipFileName(tc.rel, tc.base)
+		}
+		if got != tc.want {
+			t.Errorf("skip(%q, isDir=%v) = %v, want %v", tc.rel, tc.isDir, got, tc.want)
+		}
+	}
+
+	// Child ExtendWithDir with empty/"." dirRel must never mutate parent's frozen O(1) index maps.
+	sub := filepath.Join(root, "sub")
+	_ = os.MkdirAll(sub, 0755)
+	_ = os.WriteFile(filepath.Join(sub, ".gitignore"), []byte("only_child.txt\n"), 0644)
+	_ = m.ExtendWithDir(sub, "", true, false)
+	_ = m.ExtendWithDir(sub, ".", true, false)
+	if m.ShouldSkipFileName("only_child.txt", "only_child.txt") {
+		t.Fatal("ExtendWithDir mutated parent matcher maps")
+	}
+	if !New(root, false, true).ShouldSkipFileName(".png", ".png") {
+		t.Fatal("expected hidden .png noise ext to be skipped under IncludeHidden=true")
 	}
 }

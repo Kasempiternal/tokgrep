@@ -3,10 +3,14 @@ package ignore
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 var defaultIgnoredDirs = map[string]bool{
@@ -159,9 +163,13 @@ var defaultNoiseExts = map[string]bool{
 	".arrow":   true,
 	".safetensors": true,
 	".bin":     true,
-	".pt":      true,
-	".pth":     true,
-	".onnx":    true,
+	".pt":          true,
+	".pth":         true,
+	".onnx":        true,
+	".sha256":      true,
+	".sha512":      true,
+	".sha1":        true,
+	".md5":         true,
 }
 
 type ruleKind uint8
@@ -171,12 +179,19 @@ const (
 	ruleExactBase
 	ruleSuffixBase
 	rulePrefixBase
+	ruleContainsBase
+	rulePrefixSuffixBase
 	ruleExactPath
+	ruleExactSubpath
+	rulePrefixTree
+	ruleContainsTree
 )
 
 type rule struct {
+	idx      int
 	pattern  string
-	lit      string // suffix or prefix literal for fast matching
+	lit      string // primary literal (suffix, prefix, substring, or "/pattern")
+	lit2     string // secondary literal for prefix*suffix or tree match
 	kind     ruleKind
 	negated  bool
 	dirOnly  bool
@@ -187,6 +202,10 @@ type rule struct {
 
 func hasGlobMeta(s string) bool {
 	return strings.ContainsAny(s, "*?[\\")
+}
+
+func isSimpleExtLit(lit string) bool {
+	return len(lit) >= 2 && lit[0] == '.' && strings.IndexByte(lit[1:], '.') < 0 && strings.IndexByte(lit, '/') < 0
 }
 
 func classifyRule(r *rule) {
@@ -206,11 +225,61 @@ func classifyRule(r *rule) {
 			r.lit = p[:len(p)-1]
 			return
 		}
+		if len(p) >= 3 && p[0] == '*' && p[len(p)-1] == '*' && !hasGlobMeta(p[1:len(p)-1]) {
+			r.kind = ruleContainsBase
+			r.lit = p[1 : len(p)-1]
+			return
+		}
+		if before, after, ok := strings.Cut(p, "*"); ok && !hasGlobMeta(before) && !hasGlobMeta(after) {
+			r.kind = rulePrefixSuffixBase
+			r.lit = before
+			r.lit2 = after
+			return
+		}
 		r.kind = ruleGlob
 		return
 	}
+	if strings.HasPrefix(p, "**/") && strings.HasSuffix(p, "/**") && len(p) > 6 {
+		mid := p[3 : len(p)-3]
+		if !hasGlobMeta(mid) && mid != "" {
+			r.kind = ruleContainsTree
+			r.lit = mid
+			r.lit2 = "/" + mid
+			return
+		}
+	}
+	if strings.HasSuffix(p, "/**") && len(p) > 3 {
+		pfx := p[:len(p)-3]
+		if !hasGlobMeta(pfx) && pfx != "" {
+			r.kind = rulePrefixTree
+			r.lit = pfx
+			r.lit2 = pfx + "/"
+			return
+		}
+	}
+	if strings.HasPrefix(p, "**/") && len(p) > 3 {
+		rest := p[3:]
+		if !hasGlobMeta(rest) {
+			if !strings.Contains(rest, "/") {
+				r.baseOnly = true
+				r.pattern = rest
+				r.kind = ruleExactBase
+				return
+			}
+			r.anchored = false
+			r.pattern = rest
+			r.kind = ruleExactSubpath
+			r.lit = "/" + rest
+			return
+		}
+	}
 	if r.anchored && !hasGlobMeta(p) {
 		r.kind = ruleExactPath
+		return
+	}
+	if !r.anchored && !hasGlobMeta(p) {
+		r.kind = ruleExactSubpath
+		r.lit = "/" + p
 		return
 	}
 	r.kind = ruleGlob
@@ -222,11 +291,23 @@ type Matcher struct {
 	isHomeRoot    bool
 	isClaudeRoot  bool
 	basePrefix    string // root path relative to enclosing git root (slash-separated, "" when at git root)
-	rules         []rule
+	nextIdx       int
+	hasNegation   bool
+	indexedFrozen bool
+	// Read-only O(1) maps populated only from root (prefix == "") non-negated rules in New().
+	exactDir      map[string]int
+	exactFile     map[string]int
+	extDir        map[string]int
+	extFile       map[string]int
+	slowDirRules  []rule
+	slowFileRules []rule
 }
 
 func joinSlash(a, b string) string {
 	if a == "" || a == "." {
+		if b == "." {
+			return ""
+		}
 		return b
 	}
 	if b == "" || b == "." {
@@ -335,6 +416,7 @@ func New(root string, includeNoise, includeHidden bool) *Matcher {
 					m.loadGitignore(filepath.Join(curDir, ".gitignore"), curPfx)
 					m.loadGitignore(filepath.Join(curDir, ".tokgrepignore"), curPfx)
 				}
+				m.indexedFrozen = true
 				return m
 			}
 		}
@@ -346,6 +428,7 @@ func New(root string, includeNoise, includeHidden bool) *Matcher {
 		m.loadGitignore(filepath.Join(absRoot, ".gitignore"), "")
 		m.loadGitignore(filepath.Join(absRoot, ".tokgrepignore"), "")
 	}
+	m.indexedFrozen = true
 	return m
 }
 
@@ -354,17 +437,27 @@ func (m *Matcher) ExtendWithDir(dirAbs, dirRel string, hasGitignore, hasTokgrepi
 	if m.IncludeNoise || (!hasGitignore && !hasTokgrepignore) {
 		return m
 	}
-	cp := make([]rule, len(m.rules))
-	copy(cp, m.rules)
+	cpDir := make([]rule, len(m.slowDirRules))
+	copy(cpDir, m.slowDirRules)
+	cpFile := make([]rule, len(m.slowFileRules))
+	copy(cpFile, m.slowFileRules)
 	child := &Matcher{
 		IncludeNoise:  m.IncludeNoise,
 		IncludeHidden: m.IncludeHidden,
 		isHomeRoot:    m.isHomeRoot,
 		isClaudeRoot:  m.isClaudeRoot,
 		basePrefix:    m.basePrefix,
-		rules:         cp,
+		nextIdx:       m.nextIdx,
+		hasNegation:   m.hasNegation,
+		indexedFrozen: true,
+		exactDir:      m.exactDir,
+		exactFile:     m.exactFile,
+		extDir:        m.extDir,
+		extFile:       m.extFile,
+		slowDirRules:  cpDir,
+		slowFileRules: cpFile,
 	}
-	prefix := joinSlash(m.basePrefix, filepath.ToSlash(dirRel))
+	prefix := joinSlash(m.basePrefix, toSlashFast(dirRel))
 	if hasGitignore {
 		child.loadGitignore(filepath.Join(dirAbs, ".gitignore"), prefix)
 	}
@@ -372,6 +465,46 @@ func (m *Matcher) ExtendWithDir(dirAbs, dirRel string, hasGitignore, hasTokgrepi
 		child.loadGitignore(filepath.Join(dirAbs, ".tokgrepignore"), prefix)
 	}
 	return child
+}
+
+func (m *Matcher) addRule(r rule) {
+	r.idx = m.nextIdx
+	m.nextIdx++
+	if r.negated {
+		m.hasNegation = true
+	}
+	if !m.indexedFrozen && !r.negated && r.prefix == "" {
+		if r.kind == ruleExactBase {
+			if m.exactDir == nil {
+				m.exactDir = make(map[string]int, 32)
+			}
+			m.exactDir[r.pattern] = r.idx
+			if !r.dirOnly {
+				if m.exactFile == nil {
+					m.exactFile = make(map[string]int, 32)
+				}
+				m.exactFile[r.pattern] = r.idx
+			}
+			return
+		}
+		if r.kind == ruleSuffixBase && isSimpleExtLit(r.lit) {
+			if m.extDir == nil {
+				m.extDir = make(map[string]int, 16)
+			}
+			m.extDir[r.lit] = r.idx
+			if !r.dirOnly {
+				if m.extFile == nil {
+					m.extFile = make(map[string]int, 16)
+				}
+				m.extFile[r.lit] = r.idx
+			}
+			return
+		}
+	}
+	m.slowDirRules = append(m.slowDirRules, r)
+	if !r.dirOnly {
+		m.slowFileRules = append(m.slowFileRules, r)
+	}
 }
 
 func (m *Matcher) loadGitignore(path, prefix string) {
@@ -404,7 +537,7 @@ func (m *Matcher) loadGitignore(path, prefix string) {
 		}
 		r.pattern = line
 		classifyRule(&r)
-		m.rules = append(m.rules, r)
+		m.addRule(r)
 	}
 }
 
@@ -415,7 +548,7 @@ func (m *Matcher) ShouldSkipDir(relPath, base string) bool {
 	if !m.IncludeNoise && defaultIgnoredDirs[base] {
 		return true
 	}
-	if !m.IncludeNoise && m.isHomeRoot && !strings.Contains(relPath, "/") && homeTopNoiseDirs[base] {
+	if !m.IncludeNoise && m.isHomeRoot && !strings.Contains(toSlashFast(relPath), "/") && homeTopNoiseDirs[base] {
 		return true
 	}
 	if !m.IncludeNoise && m.isClaudeRoot && relPath == "file-history" {
@@ -445,6 +578,44 @@ func (m *Matcher) ShouldSkipFileName(relPath, base string) bool {
 	return m.ShouldSkipFileNameWithExplicit(relPath, base, false)
 }
 
+func toSlashFast(p string) string {
+	if filepath.Separator == '/' {
+		return p
+	}
+	return filepath.ToSlash(p)
+}
+
+func hasSuffixFoldASCII(s, lowerSuffix string) bool {
+	if len(s) < len(lowerSuffix) {
+		return false
+	}
+	tail := s[len(s)-len(lowerSuffix):]
+	for i := 0; i < len(lowerSuffix); i++ {
+		c := tail[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		if c != lowerSuffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func lastExtLower(base string) string {
+	dot := strings.LastIndexByte(base, '.')
+	if dot < 0 || dot == len(base)-1 {
+		return ""
+	}
+	ext := base[dot:]
+	for i := 1; i < len(ext); i++ {
+		if ext[i] >= 'A' && ext[i] <= 'Z' {
+			return strings.ToLower(ext)
+		}
+	}
+	return ext
+}
+
 // ShouldSkipFileNameWithExplicit allows explicitly targeted --ext / -g globs (and .jsonl/.log under --hidden) through noise filters.
 func (m *Matcher) ShouldSkipFileNameWithExplicit(relPath, base string, explicitMatch bool) bool {
 	if !m.IncludeHidden && strings.HasPrefix(base, ".") {
@@ -454,16 +625,17 @@ func (m *Matcher) ShouldSkipFileNameWithExplicit(relPath, base string, explicitM
 		if defaultNoiseFiles[base] {
 			return true
 		}
-		lower := strings.ToLower(base)
-		if strings.HasSuffix(lower, ".min.js") || strings.HasSuffix(lower, ".min.css") ||
-			strings.HasSuffix(lower, ".bundle.js") || strings.HasSuffix(lower, ".chunk.js") ||
-			strings.HasSuffix(lower, ".generated.go") || strings.HasSuffix(lower, ".pb.go") ||
-			strings.HasSuffix(lower, ".d.ts.map") {
-			return true
-		}
-		ext := strings.ToLower(filepath.Ext(base))
-		if defaultNoiseExts[ext] && !(m.IncludeHidden && (ext == ".jsonl" || ext == ".log")) {
-			return true
+		ext := lastExtLower(base)
+		if ext != "" {
+			if defaultNoiseExts[ext] && !(m.IncludeHidden && (ext == ".jsonl" || ext == ".log")) {
+				return true
+			}
+			if (ext == ".js" && (hasSuffixFoldASCII(base, ".min.js") || hasSuffixFoldASCII(base, ".bundle.js") || hasSuffixFoldASCII(base, ".chunk.js"))) ||
+				(ext == ".css" && hasSuffixFoldASCII(base, ".min.css")) ||
+				(ext == ".go" && (hasSuffixFoldASCII(base, ".generated.go") || hasSuffixFoldASCII(base, ".pb.go"))) ||
+				(ext == ".map" && hasSuffixFoldASCII(base, ".d.ts.map")) {
+				return true
+			}
 		}
 	}
 	return m.matchGitignore(relPath, base, false)
@@ -500,17 +672,16 @@ func gitMatch(pattern, target string) bool {
 		pfx := strings.TrimSuffix(pattern, "/**")
 		return target == pfx || strings.HasPrefix(target, pfx+"/")
 	}
-	parts := strings.SplitN(pattern, "/**/", 2)
-	if len(parts) == 2 {
-		if !strings.HasPrefix(target, parts[0]+"/") {
+	if p0, p1, ok := strings.Cut(pattern, "/**/"); ok {
+		if !strings.HasPrefix(target, p0+"/") {
 			return false
 		}
-		rem := target[len(parts[0])+1:]
-		if gitMatch(parts[1], rem) {
+		rem := target[len(p0)+1:]
+		if gitMatch(p1, rem) {
 			return true
 		}
 		for i := 0; i < len(rem); i++ {
-			if rem[i] == '/' && gitMatch(parts[1], rem[i+1:]) {
+			if rem[i] == '/' && gitMatch(p1, rem[i+1:]) {
 				return true
 			}
 		}
@@ -520,56 +691,115 @@ func gitMatch(pattern, target string) bool {
 	return ok
 }
 
-func (m *Matcher) matchGitignore(relPath, base string, isDir bool) bool {
-	if len(m.rules) == 0 {
+func matchSlowRule(r *rule, targetRel, base string) bool {
+	switch r.kind {
+	case ruleExactBase:
+		return base == r.pattern
+	case ruleSuffixBase:
+		return strings.HasSuffix(base, r.lit)
+	case rulePrefixBase:
+		return strings.HasPrefix(base, r.lit)
+	case ruleContainsBase:
+		return strings.Contains(base, r.lit)
+	case rulePrefixSuffixBase:
+		return len(base) >= len(r.lit)+len(r.lit2) && strings.HasPrefix(base, r.lit) && strings.HasSuffix(base, r.lit2)
+	case ruleExactPath:
+		return targetRel == r.pattern
+	case ruleExactSubpath:
+		return targetRel == r.pattern || strings.HasSuffix(targetRel, r.lit)
+	case rulePrefixTree:
+		if targetRel == r.lit || strings.HasPrefix(targetRel, r.lit2) {
+			return true
+		}
+		if !r.anchored {
+			return strings.Contains(targetRel, "/"+r.lit2) || strings.HasSuffix(targetRel, "/"+r.lit)
+		}
+		return false
+	case ruleContainsTree:
+		return targetRel == r.lit ||
+			strings.HasPrefix(targetRel, r.lit+"/") ||
+			strings.HasSuffix(targetRel, r.lit2) ||
+			strings.Contains(targetRel, r.lit2+"/")
+	default:
+		if r.baseOnly {
+			return gitMatch(r.pattern, base)
+		}
+		if r.anchored {
+			return gitMatch(r.pattern, targetRel)
+		}
+		if gitMatch(r.pattern, targetRel) {
+			return true
+		}
+		if strings.IndexByte(targetRel, '/') >= 0 {
+			for idx := 0; idx < len(targetRel); idx++ {
+				if targetRel[idx] == '/' && gitMatch(r.pattern, targetRel[idx+1:]) {
+					return true
+				}
+			}
+		}
 		return false
 	}
-	fullRel := joinSlash(m.basePrefix, filepath.ToSlash(relPath))
+}
+
+func (m *Matcher) matchGitignore(relPath, base string, isDir bool) bool {
+	if m.nextIdx == 0 {
+		return false
+	}
+	bestIdx := -1
 	ignored := false
-	for i := range m.rules {
-		r := &m.rules[i]
-		if r.dirOnly && !isDir {
-			continue
+
+	var exactMap, extMap map[string]int
+	var slowRules []rule
+	if isDir {
+		exactMap = m.exactDir
+		extMap = m.extDir
+		slowRules = m.slowDirRules
+	} else {
+		exactMap = m.exactFile
+		extMap = m.extFile
+		slowRules = m.slowFileRules
+	}
+
+	if exactMap != nil {
+		if idx, ok := exactMap[base]; ok && idx > bestIdx {
+			bestIdx = idx
+			ignored = true
+		}
+	}
+	if extMap != nil {
+		if dot := strings.LastIndexByte(base, '.'); dot >= 0 && dot < len(base)-1 {
+			if idx, ok := extMap[base[dot:]]; ok && idx > bestIdx {
+				bestIdx = idx
+				ignored = true
+			}
+		}
+	}
+	if ignored && !m.hasNegation {
+		return true
+	}
+	if len(slowRules) == 0 {
+		return ignored
+	}
+
+	fullRel := toSlashFast(relPath)
+	if m.basePrefix != "" {
+		fullRel = joinSlash(m.basePrefix, fullRel)
+	}
+	for i := len(slowRules) - 1; i >= 0; i-- {
+		r := &slowRules[i]
+		if r.idx <= bestIdx {
+			break
 		}
 		targetRel := fullRel
 		if r.prefix != "" {
-			if targetRel == r.prefix {
-				continue
-			}
-			if !strings.HasPrefix(targetRel, r.prefix+"/") {
+			if targetRel == r.prefix || len(targetRel) <= len(r.prefix) ||
+				!strings.HasPrefix(targetRel, r.prefix) || targetRel[len(r.prefix)] != '/' {
 				continue
 			}
 			targetRel = targetRel[len(r.prefix)+1:]
 		}
-		var matched bool
-		switch r.kind {
-		case ruleExactBase:
-			matched = base == r.pattern
-		case ruleSuffixBase:
-			matched = strings.HasSuffix(base, r.lit)
-		case rulePrefixBase:
-			matched = strings.HasPrefix(base, r.lit)
-		case ruleExactPath:
-			matched = targetRel == r.pattern
-		default:
-			if r.baseOnly {
-				matched = gitMatch(r.pattern, base)
-			} else if r.anchored {
-				matched = gitMatch(r.pattern, targetRel)
-			} else {
-				matched = gitMatch(r.pattern, targetRel)
-				if !matched && strings.Contains(targetRel, "/") {
-					for idx := 0; idx < len(targetRel); idx++ {
-						if targetRel[idx] == '/' && gitMatch(r.pattern, targetRel[idx+1:]) {
-							matched = true
-							break
-						}
-					}
-				}
-			}
-		}
-		if matched {
-			ignored = !r.negated
+		if matchSlowRule(r, targetRel, base) {
+			return !r.negated
 		}
 	}
 	return ignored
@@ -582,30 +812,114 @@ func IsBinary(sample []byte) bool {
 	return bytes.IndexByte(sample, 0) >= 0
 }
 
+type dirtyCacheEntry struct {
+	at    time.Time
+	files map[string]bool
+}
+
+var (
+	dirtyCacheMu      sync.Mutex
+	dirtyCache        = make(map[string]dirtyCacheEntry)
+	dirtyInFlight     = make(map[string]bool)
+	asyncDirtyEnabled atomic.Bool
+)
+
+const dirtyCacheTTL = 2 * time.Second
+
+// EnableAsyncDirtyRefresh enables non-blocking background git status priming for long-lived MCP servers.
+func EnableAsyncDirtyRefresh() {
+	asyncDirtyEnabled.Store(true)
+}
+
+// TriggerAsyncDirtyRefresh starts at most one detached git status refresh per repo when async refresh is enabled.
+func TriggerAsyncDirtyRefresh(root string) {
+	if !asyncDirtyEnabled.Load() {
+		return
+	}
+	key := filepath.Clean(root)
+	if _, err := os.Stat(filepath.Join(key, ".git")); err != nil {
+		return
+	}
+	dirtyCacheMu.Lock()
+	if ent, ok := dirtyCache[key]; ok && time.Since(ent.at) < dirtyCacheTTL {
+		dirtyCacheMu.Unlock()
+		return
+	}
+	if dirtyInFlight[key] {
+		dirtyCacheMu.Unlock()
+		return
+	}
+	dirtyInFlight[key] = true
+	dirtyCacheMu.Unlock()
+
+	go func() {
+		defer func() {
+			dirtyCacheMu.Lock()
+			delete(dirtyInFlight, key)
+			dirtyCacheMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = GitDirtyFilesContext(ctx, key)
+	}()
+}
+
+// GitDirtyFilesCachedOnly returns a recently cached git dirty map (within 2s) without spawning git.
+func GitDirtyFilesCachedOnly(root string) (map[string]bool, bool) {
+	key := filepath.Clean(root)
+	dirtyCacheMu.Lock()
+	ent, ok := dirtyCache[key]
+	dirtyCacheMu.Unlock()
+	if ok && time.Since(ent.at) < dirtyCacheTTL {
+		return ent.files, true
+	}
+	return nil, false
+}
+
 // GitDirtyFiles returns relative paths modified in git for relevance boosting.
 // Uses -uno so it stays fast (~15-70ms) even on 50k-file monorepos.
 func GitDirtyFiles(root string) map[string]bool {
+	return GitDirtyFilesContext(context.Background(), root)
+}
+
+// GitDirtyFilesContext cancels the git status subprocess immediately if ctx expires.
+func GitDirtyFilesContext(ctx context.Context, root string) map[string]bool {
+	if cached, ok := GitDirtyFilesCachedOnly(root); ok {
+		return cached
+	}
 	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
 		return nil
 	}
-	cmd := exec.Command("git", "-C", root, "status", "--porcelain", "-uno")
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain", "-uno")
 	out, err := cmd.Output()
-	if err != nil || len(out) == 0 {
+	if err != nil {
 		return nil
 	}
-	res := make(map[string]bool)
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		line := sc.Text()
-		if len(line) < 4 {
-			continue
+	var res map[string]bool
+	if len(out) > 0 {
+		res = make(map[string]bool)
+		sc := bufio.NewScanner(bytes.NewReader(out))
+		for sc.Scan() {
+			line := sc.Text()
+			if len(line) < 4 {
+				continue
+			}
+			p := strings.TrimSpace(line[3:])
+			if idx := strings.Index(p, " -> "); idx >= 0 {
+				p = p[idx+4:]
+			}
+			p = strings.Trim(p, `"`)
+			res[filepath.ToSlash(p)] = true
 		}
-		p := strings.TrimSpace(line[3:])
-		if idx := strings.Index(p, " -> "); idx >= 0 {
-			p = p[idx+4:]
+	}
+	if ctx.Err() == nil {
+		key := filepath.Clean(root)
+		dirtyCacheMu.Lock()
+		if len(dirtyCache) > 64 {
+			clear(dirtyCache)
 		}
-		p = strings.Trim(p, `"`)
-		res[filepath.ToSlash(p)] = true
+		dirtyCache[key] = dirtyCacheEntry{at: time.Now(), files: res}
+		dirtyCacheMu.Unlock()
 	}
 	return res
 }

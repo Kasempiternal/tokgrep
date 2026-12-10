@@ -503,3 +503,77 @@ func TestMultiPathSkipsMissingAndCapsMaxMatches(t *testing.T) {
 		t.Fatal("expected error when zero supplied paths exist")
 	}
 }
+
+func TestMaxDepthAndGroupedMicroCompactFormatting(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(dir, rel)
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte(body), 0644)
+	}
+	write("root.go", "package p\nfunc RootNeedle() {\n\ta := 1\n\t_ = a\n}\n")
+	write("a/depth2.go", "package a\nfunc Depth2Needle() {\n\tx := RootNeedle\n\ty := RootNeedle\n\t_, _ = x, y\n}\n")
+	write("a/b/depth3.go", "package b\nfunc Depth3Needle() { _ = RootNeedle }\n")
+
+	d1, _, err := engine.BuildRepoMap(dir, engine.Options{MaxDepth: 1})
+	if err != nil || len(d1) != 1 || d1[0].RelPath != "root.go" {
+		t.Fatalf("MaxDepth=1 expected only root.go, got err=%v entries=%+v", err, d1)
+	}
+	d2, _, err := engine.BuildRepoMap(dir, engine.Options{MaxDepth: 2})
+	if err != nil || len(d2) != 2 {
+		t.Fatalf("MaxDepth=2 expected 2 files, got err=%v entries=%+v", err, d2)
+	}
+
+	res, err := engine.Search(engine.Options{Patterns: []string{"RootNeedle"}, Paths: []string{filepath.Join(dir, "a/depth2.go")}, Mode: engine.ModeCompact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := budget.FormatResult(res, engine.Options{Mode: engine.ModeCompact})
+	// Multi-hit micro output groups under one path header and deduplicates consecutive enclosing symbol tags
+	if strings.Count(out, "depth2.go") != 1 || strings.Count(out, "[Depth2Needle]") != 1 {
+		t.Fatalf("expected grouped header and deduped enclosing tag, got:\n%s", out)
+	}
+
+	// Substring collision (enclosing func "run" vs "running") must not suppress [run] on hits
+	subRes := &engine.Result{
+		Patterns: []string{"x"}, FilesScanned: 1, FilesMatched: 1, TotalMatches: 2, RawGrepBytes: 100,
+		Files: []engine.FileResult{{
+			RelPath: "app.go", TotalHits: 2,
+			Matches: []engine.Match{
+				{LineNum: 10, Col: 0, MatchEnd: 1, Text: "x := running", Enclosing: &lang.Symbol{Kind: "func", Name: "run"}},
+				{LineNum: 15, Col: 0, MatchEnd: 1, Text: "x = 42", Enclosing: &lang.Symbol{Kind: "func", Name: "run"}},
+			},
+		}},
+	}
+	if subOut := budget.FormatResult(subRes, engine.Options{Mode: engine.ModeCompact}); strings.Count(subOut, "[run]") != 1 {
+		t.Fatalf("expected [run] once despite 'running' substring, got:\n%s", subOut)
+	}
+
+	// 2-phase enrichment must globally re-rank past >96 block-comment decoys and enrich all displayed ModeFiles rows
+	decoyDir := t.TempDir()
+	for i := 0; i < 110; i++ {
+		body := fmt.Sprintf("package p\n/*\nfunc TargetReal() {}\n*/\nfunc Fn%03d() {\n\t_ = TargetReal\n}\n", i)
+		_ = os.WriteFile(filepath.Join(decoyDir, fmt.Sprintf("a_%03d.go", i)), []byte(body), 0644)
+	}
+	_ = os.WriteFile(filepath.Join(decoyDir, "z_real.go"), []byte("package p\nfunc TargetReal() { return }\n"), 0644)
+
+	dRes, err := engine.Search(engine.Options{Patterns: []string{"TargetReal"}, Paths: []string{decoyDir}, Mode: engine.ModeCompact, NoFallback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dRes.Files[0].RelPath != "z_real.go" || !dRes.Files[0].Matches[0].IsDef || dRes.Files[0].Matches[0].Enclosing == nil {
+		t.Fatalf("expected z_real.go ranked #0 with exact def+enclosing, got %+v", dRes.Files[0])
+	}
+	for i := 1; i < len(dRes.Files); i++ {
+		if dRes.Files[i].Score > dRes.Files[i-1].Score {
+			t.Fatalf("files unsorted after 2-phase enrichment at idx %d: %d > %d", i, dRes.Files[i].Score, dRes.Files[i-1].Score)
+		}
+	}
+	fRes, _ := engine.Search(engine.Options{Patterns: []string{"TargetReal"}, Paths: []string{decoyDir}, Mode: engine.ModeFiles, BudgetTokens: 1200})
+	fOut := budget.FormatResult(fRes, engine.Options{Mode: engine.ModeFiles, BudgetTokens: 1200})
+	for _, ln := range strings.Split(strings.TrimSpace(fOut), "\n")[1:] {
+		if !strings.HasPrefix(ln, "...") && !strings.Contains(ln, "{") {
+			t.Fatalf("ModeFiles row missing enclosing symbol: %q", ln)
+		}
+	}
+}

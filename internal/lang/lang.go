@@ -1,6 +1,7 @@
 package lang
 
 import (
+	"bytes"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -182,6 +183,336 @@ func HasSymbols(path string) bool {
 	return len(patternsFor(Detect(path).Name)) > 0
 }
 
+// lineCanMatchLang is an exact necessary-condition pre-check before running regexp patterns.
+func lineCanMatchLang(langName, raw, trimmed string) bool {
+	if trimmed == "" {
+		return false
+	}
+	switch langName {
+	case "go":
+		if len(raw) < 5 {
+			return false
+		}
+		switch raw[0] {
+		case 'f':
+			return strings.HasPrefix(raw, "func") && (raw[4] == ' ' || raw[4] == '\t')
+		case 't':
+			return strings.HasPrefix(raw, "type") && (raw[4] == ' ' || raw[4] == '\t')
+		case 'c':
+			return len(raw) >= 6 && strings.HasPrefix(raw, "const") && (raw[5] == ' ' || raw[5] == '\t')
+		case 'v':
+			return strings.HasPrefix(raw, "var") && (raw[3] == ' ' || raw[3] == '\t')
+		default:
+			return false
+		}
+	case "python", "ruby":
+		c := trimmed[0]
+		if c == 'd' {
+			return len(trimmed) >= 4 && strings.HasPrefix(trimmed, "def") && (trimmed[3] == ' ' || trimmed[3] == '\t')
+		}
+		if c == 'c' {
+			return len(trimmed) >= 6 && strings.HasPrefix(trimmed, "class") && (trimmed[5] == ' ' || trimmed[5] == '\t')
+		}
+		if c == 'a' {
+			return len(trimmed) >= 6 && strings.HasPrefix(trimmed, "async") && (trimmed[5] == ' ' || trimmed[5] == '\t')
+		}
+		return false
+	case "swift":
+		return strings.Contains(trimmed, "func") || strings.Contains(trimmed, "init") ||
+			strings.Contains(trimmed, "class") || strings.Contains(trimmed, "struct") ||
+			strings.Contains(trimmed, "enum") || strings.Contains(trimmed, "protocol") ||
+			strings.Contains(trimmed, "actor") || strings.Contains(trimmed, "extension")
+	case "ts", "js":
+		if (strings.IndexByte(trimmed, '(') >= 0 && strings.IndexByte(trimmed, '{') >= 0) || strings.Contains(trimmed, "=>") {
+			return true
+		}
+		return strings.Contains(trimmed, "class") || strings.Contains(trimmed, "interface") ||
+			strings.Contains(trimmed, "type") || strings.Contains(trimmed, "enum") ||
+			strings.Contains(trimmed, "function")
+	case "rust":
+		return strings.Contains(trimmed, "fn") || strings.Contains(trimmed, "impl") ||
+			strings.Contains(trimmed, "struct") || strings.Contains(trimmed, "enum") ||
+			strings.Contains(trimmed, "trait") || strings.Contains(trimmed, "type") ||
+			strings.Contains(trimmed, "mod")
+	case "c":
+		return strings.IndexByte(trimmed, '(') >= 0 ||
+			strings.Contains(trimmed, "struct") || strings.Contains(trimmed, "class") ||
+			strings.Contains(trimmed, "enum") || strings.Contains(trimmed, "union") ||
+			strings.Contains(trimmed, "namespace")
+	case "jvm":
+		return strings.IndexByte(trimmed, '(') >= 0 ||
+			strings.Contains(trimmed, "class") || strings.Contains(trimmed, "interface") ||
+			strings.Contains(trimmed, "enum") || strings.Contains(trimmed, "object") ||
+			strings.Contains(trimmed, "record")
+	case "shell":
+		return strings.IndexByte(trimmed, '(') >= 0
+	case "yaml":
+		c := raw[0]
+		return ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') && strings.IndexByte(raw, ':') >= 0
+	case "markdown":
+		return raw[0] == '#'
+	default:
+		return true
+	}
+}
+
+func matchSymbolLine(spec LangSpec, pats []symPattern, raw, trimmed string) (kind, name string, ok bool) {
+	if !lineCanMatchLang(spec.Name, raw, trimmed) {
+		return "", "", false
+	}
+	for _, sp := range pats {
+		if m := sp.re.FindStringSubmatch(raw); m != nil {
+			name := strings.TrimSpace(m[1])
+			if spec.Name == "ts" || spec.Name == "js" || spec.Name == "jvm" || spec.Name == "c" {
+				if tsMethodBlacklist[name] {
+					continue
+				}
+			}
+			return sp.kind, name, true
+		}
+	}
+	return "", "", false
+}
+
+// IsQuickDefLine checks a single line for a definition match without scanning the whole file.
+func IsQuickDefLine(path, raw string) bool {
+	spec := Detect(path)
+	pats := patternsFor(spec.Name)
+	if len(pats) == 0 {
+		return false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if spec.Style == StyleMarkdown {
+		return raw[0] == '#' && reMarkdown[0].re.MatchString(raw)
+	}
+	if spec.Style == StyleBrace {
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
+			return false
+		}
+	} else if spec.Style == StyleIndent {
+		if strings.HasPrefix(trimmed, "#") {
+			return false
+		}
+	}
+	_, _, ok := matchSymbolLine(spec, pats, raw, trimmed)
+	return ok
+}
+
+var (
+	bBacktickFence = []byte("```")
+	bTildeFence    = []byte("~~~")
+	bBlockOpen     = []byte("/*")
+	bBlockClose    = []byte("*/")
+	bLineComment   = []byte("//")
+	bFunc          = []byte("func")
+	bType          = []byte("type")
+	bConst         = []byte("const")
+	bVar           = []byte("var")
+	bDef           = []byte("def")
+	bClass         = []byte("class")
+	bAsync         = []byte("async")
+	bInit          = []byte("init")
+	bStruct        = []byte("struct")
+	bEnum          = []byte("enum")
+	bProtocol      = []byte("protocol")
+	bActor         = []byte("actor")
+	bExtension     = []byte("extension")
+	bArrow         = []byte("=>")
+	bInterface     = []byte("interface")
+	bFunction      = []byte("function")
+	bFn            = []byte("fn")
+	bImpl          = []byte("impl")
+	bTrait         = []byte("trait")
+	bMod           = []byte("mod")
+	bUnion         = []byte("union")
+	bNamespace     = []byte("namespace")
+	bObject        = []byte("object")
+	bRecord        = []byte("record")
+)
+
+func lineBytesCanMatchLang(langName string, raw, trimmed []byte) bool {
+	if len(trimmed) == 0 {
+		return false
+	}
+	switch langName {
+	case "go":
+		if len(raw) < 5 {
+			return false
+		}
+		switch raw[0] {
+		case 'f':
+			return bytes.HasPrefix(raw, bFunc) && (raw[4] == ' ' || raw[4] == '\t')
+		case 't':
+			return bytes.HasPrefix(raw, bType) && (raw[4] == ' ' || raw[4] == '\t')
+		case 'c':
+			return len(raw) >= 6 && bytes.HasPrefix(raw, bConst) && (raw[5] == ' ' || raw[5] == '\t')
+		case 'v':
+			return bytes.HasPrefix(raw, bVar) && (raw[3] == ' ' || raw[3] == '\t')
+		default:
+			return false
+		}
+	case "python", "ruby":
+		switch trimmed[0] {
+		case 'd':
+			return len(trimmed) >= 4 && bytes.HasPrefix(trimmed, bDef) && (trimmed[3] == ' ' || trimmed[3] == '\t')
+		case 'c':
+			return len(trimmed) >= 6 && bytes.HasPrefix(trimmed, bClass) && (trimmed[5] == ' ' || trimmed[5] == '\t')
+		case 'a':
+			return len(trimmed) >= 6 && bytes.HasPrefix(trimmed, bAsync) && (trimmed[5] == ' ' || trimmed[5] == '\t')
+		default:
+			return false
+		}
+	case "swift":
+		return bytes.Contains(trimmed, bFunc) || bytes.Contains(trimmed, bInit) ||
+			bytes.Contains(trimmed, bClass) || bytes.Contains(trimmed, bStruct) ||
+			bytes.Contains(trimmed, bEnum) || bytes.Contains(trimmed, bProtocol) ||
+			bytes.Contains(trimmed, bActor) || bytes.Contains(trimmed, bExtension)
+	case "ts", "js":
+		if (bytes.IndexByte(trimmed, '(') >= 0 && bytes.IndexByte(trimmed, '{') >= 0) || bytes.Contains(trimmed, bArrow) {
+			return true
+		}
+		return bytes.Contains(trimmed, bClass) || bytes.Contains(trimmed, bInterface) ||
+			bytes.Contains(trimmed, bType) || bytes.Contains(trimmed, bEnum) ||
+			bytes.Contains(trimmed, bFunction)
+	case "rust":
+		return bytes.Contains(trimmed, bFn) || bytes.Contains(trimmed, bImpl) ||
+			bytes.Contains(trimmed, bStruct) || bytes.Contains(trimmed, bEnum) ||
+			bytes.Contains(trimmed, bTrait) || bytes.Contains(trimmed, bType) ||
+			bytes.Contains(trimmed, bMod)
+	case "c":
+		return bytes.IndexByte(trimmed, '(') >= 0 ||
+			bytes.Contains(trimmed, bStruct) || bytes.Contains(trimmed, bClass) ||
+			bytes.Contains(trimmed, bEnum) || bytes.Contains(trimmed, bUnion) ||
+			bytes.Contains(trimmed, bNamespace)
+	case "jvm":
+		return bytes.IndexByte(trimmed, '(') >= 0 ||
+			bytes.Contains(trimmed, bClass) || bytes.Contains(trimmed, bInterface) ||
+			bytes.Contains(trimmed, bEnum) || bytes.Contains(trimmed, bObject) ||
+			bytes.Contains(trimmed, bRecord)
+	case "shell":
+		return bytes.IndexByte(trimmed, '(') >= 0
+	case "yaml":
+		c := raw[0]
+		return ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') && bytes.IndexByte(raw, ':') >= 0
+	case "markdown":
+		return raw[0] == '#'
+	default:
+		return true
+	}
+}
+
+func leadingIndentBytes(line []byte) int {
+	n := 0
+	for i := 0; i < len(line); i++ {
+		if line[i] == ' ' {
+			n++
+		} else if line[i] == '\t' {
+			n += 4
+		} else {
+			break
+		}
+	}
+	return n
+}
+
+func matchSymbolLineBytes(spec LangSpec, pats []symPattern, raw []byte) (kind, name string, ok bool) {
+	for _, sp := range pats {
+		if m := sp.re.FindSubmatch(raw); m != nil {
+			nameBytes := bytes.TrimSpace(m[1])
+			if spec.Name == "ts" || spec.Name == "js" || spec.Name == "jvm" || spec.Name == "c" {
+				if tsMethodBlacklist[string(nameBytes)] {
+					continue
+				}
+			}
+			return sp.kind, string(nameBytes), true
+		}
+	}
+	return "", "", false
+}
+
+// ExtractTopSymbolNames scans bytes directly without whole-file split or block-end resolution.
+func ExtractTopSymbolNames(path string, data []byte, limit int) ([]string, int) {
+	spec := Detect(path)
+	pats := patternsFor(spec.Name)
+	if len(pats) == 0 {
+		return nil, bytes.Count(data, []byte{'\n'}) + 1
+	}
+
+	var top []string
+	inBlockComment := false
+	inFence := false
+	lineCount := 0
+	off := 0
+
+	for {
+		nl := bytes.IndexByte(data[off:], '\n')
+		var lineBytes []byte
+		if nl >= 0 {
+			lineBytes = data[off : off+nl]
+		} else {
+			lineBytes = data[off:]
+		}
+		lineCount++
+
+		if len(top) < limit && len(lineBytes) > 0 {
+			trimmed := bytes.TrimSpace(lineBytes)
+			if len(trimmed) > 0 {
+				if spec.Style == StyleMarkdown {
+					if bytes.HasPrefix(trimmed, bBacktickFence) || bytes.HasPrefix(trimmed, bTildeFence) {
+						inFence = !inFence
+					} else if !inFence && lineBytes[0] == '#' {
+						if m := reMarkdown[0].re.FindSubmatch(lineBytes); m != nil {
+							depth := len(m[1])
+							if depth <= 4 {
+								top = append(top, string(bytes.TrimSpace(m[2])))
+							}
+						}
+					}
+				} else {
+					skip := false
+					if spec.Style == StyleBrace {
+						if inBlockComment {
+							if bytes.Contains(trimmed, bBlockClose) {
+								inBlockComment = false
+							}
+							skip = true
+						} else if bytes.HasPrefix(trimmed, bBlockOpen) {
+							if !bytes.Contains(trimmed, bBlockClose) {
+								inBlockComment = true
+							}
+							skip = true
+						} else if bytes.HasPrefix(trimmed, bLineComment) || trimmed[0] == '*' {
+							skip = true
+						}
+					} else if spec.Style == StyleIndent && trimmed[0] == '#' {
+						skip = true
+					}
+					if !skip && lineBytesCanMatchLang(spec.Name, lineBytes, trimmed) {
+						if kind, name, ok := matchSymbolLineBytes(spec, pats, lineBytes); ok {
+							if leadingIndentBytes(lineBytes) <= 4 || kind == "class" || kind == "type" || kind == "func" {
+								top = append(top, name)
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if nl < 0 {
+			break
+		}
+		off += nl + 1
+		if len(top) >= limit {
+			lineCount += bytes.Count(data[off:], []byte{'\n'}) + 1
+			break
+		}
+	}
+	return top, lineCount
+}
+
 // ExtractSymbols parses structural definitions and computes exact StartLine..EndLine ranges.
 func ExtractSymbols(path string, lines []string) []Symbol {
 	spec := Detect(path)
@@ -201,7 +532,7 @@ func ExtractSymbols(path string, lines []string) []Symbol {
 				inFence = !inFence
 				continue
 			}
-			if inFence {
+			if inFence || len(raw) == 0 || raw[0] != '#' {
 				continue
 			}
 			if m := reMarkdown[0].re.FindStringSubmatch(raw); m != nil {
@@ -241,24 +572,15 @@ func ExtractSymbols(path string, lines []string) []Symbol {
 			}
 		}
 
-		for _, sp := range pats {
-			if m := sp.re.FindStringSubmatch(raw); m != nil {
-				name := strings.TrimSpace(m[1])
-				if spec.Name == "ts" || spec.Name == "js" || spec.Name == "jvm" || spec.Name == "c" {
-					if tsMethodBlacklist[name] {
-						continue
-					}
-				}
-				syms = append(syms, Symbol{
-					Kind:      sp.kind,
-					Name:      name,
-					Signature: cleanSignature(raw),
-					StartLine: i + 1,
-					EndLine:   i + 1,
-					Depth:     leadingIndent(raw),
-				})
-				break
-			}
+		if kind, name, ok := matchSymbolLine(spec, pats, raw, trimmed); ok {
+			syms = append(syms, Symbol{
+				Kind:      kind,
+				Name:      name,
+				Signature: cleanSignature(raw),
+				StartLine: i + 1,
+				EndLine:   i + 1,
+				Depth:     leadingIndent(raw),
+			})
 		}
 	}
 

@@ -7,8 +7,11 @@ build:
 	CGO_ENABLED=0 go build -ldflags="-s -w" -o $(BINARY) ./cmd/tokgrep
 
 install:
-	CGO_ENABLED=0 go build -ldflags="-s -w" -o $(HOME)/.local/bin/$(BINARY) ./cmd/tokgrep
-	@if [ "$$(uname -s)" = "Darwin" ]; then codesign -s - --force $(HOME)/.local/bin/$(BINARY); fi
+	@mkdir -p $(HOME)/.local/bin
+	@tmp="$(HOME)/.local/bin/.$(BINARY).tmp.$$$$"; \
+	CGO_ENABLED=0 go build -ldflags="-s -w" -o "$$tmp" ./cmd/tokgrep && \
+	if [ "$$(uname -s)" = "Darwin" ]; then codesign -s - -i $(BINARY) --force "$$tmp"; fi && \
+	mv -f "$$tmp" "$(HOME)/.local/bin/$(BINARY)" || { rm -f "$$tmp"; exit 1; }
 
 vet:
 	go vet ./...

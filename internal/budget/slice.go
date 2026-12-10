@@ -77,20 +77,23 @@ func ParseSliceSpec(raw string) (SliceSpec, error) {
 	return SliceSpec{RawPath: pathPart, StartLine: line, EndLine: 0}, nil
 }
 
-func resolveSlicePath(rawPath, baseDir string) (absPath, displayPath string, err error) {
-	p := strings.TrimSpace(rawPath)
-	if strings.HasPrefix(p, "~/") || p == "~" {
+func expandHomePrefix(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
 		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
 			if p == "~" {
-				p = home
-			} else {
-				p = filepath.Join(home, p[2:])
+				return home
 			}
+			return filepath.Join(home, p[2:])
 		}
 	}
+	return p
+}
+
+func resolveSlicePath(rawPath, baseDir string) (absPath, displayPath string, err error) {
+	p := expandHomePrefix(strings.TrimSpace(rawPath))
 	var baseAbs string
 	if baseDir != "" {
-		baseAbs, err = filepath.Abs(baseDir)
+		baseAbs, err = filepath.Abs(expandHomePrefix(strings.TrimSpace(baseDir)))
 		if err != nil {
 			return "", "", err
 		}
