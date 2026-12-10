@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -96,7 +97,7 @@ func handle(req rpcRequest) *rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    binPrefix(),
-					"version": "1.4.0",
+					"version": "1.5.0",
 				},
 			},
 		}
@@ -186,13 +187,15 @@ func validateAllowedKeys(tool string, args map[string]any, allowed ...string) er
 	return nil
 }
 
+const maxSafeIntFloat = float64(1 << 30)
+
 func positiveIntArg(m map[string]any, k string, def int) (int, error) {
 	raw, exists := m[k]
 	if !exists || raw == nil {
 		return def, nil
 	}
 	v, ok := raw.(float64)
-	if !ok || v <= 0 || v != float64(int(v)) {
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > maxSafeIntFloat || v != float64(int(v)) {
 		return 0, fmt.Errorf("%s must be a positive integer, got %v", k, raw)
 	}
 	return int(v), nil
@@ -204,7 +207,7 @@ func nonNegativeIntArg(m map[string]any, k string, def int) (int, error) {
 		return def, nil
 	}
 	v, ok := raw.(float64)
-	if !ok || v < 0 || v != float64(int(v)) {
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > maxSafeIntFloat || v != float64(int(v)) {
 		return 0, fmt.Errorf("%s must be a non-negative integer, got %v", k, raw)
 	}
 	return int(v), nil
@@ -250,22 +253,79 @@ func normalizeToolOp(name string) string {
 	return ""
 }
 
-func callTool(name string, args map[string]any) (string, bool) {
+func normalizeArgKeys(args map[string]any) (map[string]any, error) {
+	if len(args) == 0 {
+		return args, nil
+	}
+	needsNorm := false
+	for k := range args {
+		if strings.ToLower(k) != k {
+			needsNorm = true
+			break
+		}
+	}
+	if !needsNorm {
+		return args, nil
+	}
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		lk := strings.ToLower(k)
+		if _, dup := out[lk]; dup {
+			return nil, fmt.Errorf("duplicate argument key %q (case-insensitive collision)", k)
+		}
+		out[lk] = v
+	}
+	return out, nil
+}
+
+func positiveIntArgAny(m map[string]any, def int, keys ...string) (int, error) {
+	found := false
+	firstKey := ""
+	val := def
+	for _, k := range keys {
+		if raw, exists := m[k]; exists && raw != nil {
+			n, err := positiveIntArg(m, k, def)
+			if err != nil {
+				return 0, err
+			}
+			if !found {
+				val = n
+				firstKey = k
+				found = true
+			} else if n != val {
+				return 0, fmt.Errorf("conflicting values for %s (%d) and %s (%d)", firstKey, val, k, n)
+			}
+		}
+	}
+	return val, nil
+}
+
+func callTool(name string, rawArgs map[string]any) (string, bool) {
+	args, nerr := normalizeArgKeys(rawArgs)
+	if nerr != nil {
+		return "error: " + nerr.Error(), true
+	}
 	op := normalizeToolOp(name)
 	switch op {
 	case "search", "scope", "batch":
-		if err := validateAllowedKeys(
-			name,
-			args,
+		allowed := []string{
 			"pattern", "pat", "query", "regex",
 			"patterns", "queries",
 			"slices", "ranges",
-			"path", "dir", "directory", "root",
-			"mode", "budget_tokens", "max_line_len", "max_scope_lines", "max_matches",
+			"path", "dir", "directory", "root", "cwd", "file",
+			"mode", "budget_tokens", "budget", "max_line_len", "max_scope_lines", "max_matches", "limit",
+			"depth", "max_depth",
 			"globs", "exts", "symbols_only", "word_regexp", "context_lines",
 			"fixed", "ignore_case", "case_sensitive", "invert", "invert_match",
-			"hidden", "include_hidden", "include_tests", "include_noise", "allow_root",
-		); err != nil {
+			"hidden", "include_hidden", "include_tests", "include_noise", "no_ignore", "allow_root",
+		}
+		if op == "search" {
+			allowed = append(allowed, "scope")
+		}
+		if op == "scope" {
+			allowed = append(allowed, "line")
+		}
+		if err := validateAllowedKeys(name, args, allowed...); err != nil {
 			return "error: " + err.Error(), true
 		}
 		var patterns []string
@@ -274,6 +334,29 @@ func callTool(name string, args map[string]any) (string, bool) {
 		}
 		patterns = append(patterns, strSliceArg(args, "patterns", "queries")...)
 		slices := strSliceArg(args, "slices", "ranges")
+		usedPathAsLineTarget := false
+		usedLine := false
+		if op == "scope" {
+			if rawLine, hasLine := args["line"]; hasLine && rawLine != nil {
+				lineNum, lerr := positiveIntArg(args, "line", 0)
+				if lerr != nil {
+					return "error: " + lerr.Error(), true
+				}
+				if len(patterns) > 0 || len(slices) > 0 {
+					return "error: pass either line+file, slices, or pattern/patterns to tokgrep_scope", true
+				}
+				targetFile := strArg(args, "file")
+				if targetFile == "" {
+					targetFile = strArg(args, "path")
+					usedPathAsLineTarget = targetFile != ""
+				}
+				if targetFile == "" {
+					return "error: file (or path) is required when using line on tokgrep_scope", true
+				}
+				usedLine = true
+				slices = []string{fmt.Sprintf("%s:%d", targetFile, lineNum)}
+			}
+		}
 		if len(slices) > 0 {
 			if op != "scope" {
 				return "error: slices is only supported on tokgrep_scope", true
@@ -281,16 +364,23 @@ func callTool(name string, args map[string]any) (string, bool) {
 			if len(patterns) > 0 {
 				return "error: pass either slices or pattern/patterns to tokgrep_scope, not both", true
 			}
+			if !usedLine && strArg(args, "file") != "" {
+				return "error: pass base directory via path/dir/cwd, not file, when using slices", true
+			}
 			allowRoot := boolArg(args, "allow_root")
 			baseDir := ""
-			if rawBase := strArg(args, "path", "dir", "directory", "root"); rawBase != "" {
+			rawBase := strArg(args, "dir", "directory", "root", "cwd")
+			if rawBase == "" && !usedPathAsLineTarget {
+				rawBase = strArg(args, "path")
+			}
+			if rawBase != "" {
 				var err error
 				baseDir, err = resolveSafeRepoPath(rawBase, allowRoot)
 				if err != nil {
 					return "error: " + err.Error(), true
 				}
 			}
-			budgetTok, err := positiveIntArg(args, "budget_tokens", 2400)
+			budgetTok, err := positiveIntArgAny(args, 2400, "budget_tokens", "budget")
 			if err != nil {
 				return "error: " + err.Error(), true
 			}
@@ -332,8 +422,29 @@ func callTool(name string, args map[string]any) (string, bool) {
 			}
 			return "error: pattern (or patterns) is required", true
 		}
+		scopeModeFlag := false
+		scopePathAlias := ""
+		if op == "search" {
+			if rawScope, hasScope := args["scope"]; hasScope && rawScope != nil {
+				switch sv := rawScope.(type) {
+				case bool:
+					scopeModeFlag = sv
+				case string:
+					scopePathAlias = strings.TrimSpace(sv)
+				default:
+					return fmt.Sprintf("error: scope must be a boolean or path string, got %T", rawScope), true
+				}
+			}
+		}
 		allowRoot := boolArg(args, "allow_root")
-		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root"), allowRoot)
+		rawPath := strArg(args, "path", "dir", "directory", "root", "cwd", "file")
+		if scopePathAlias != "" {
+			if rawPath != "" {
+				return "error: pass either path or string scope, not both (use scope:true for scope mode)", true
+			}
+			rawPath = scopePathAlias
+		}
+		path, err := resolveSafeRepoPath(rawPath, allowRoot)
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -347,12 +458,17 @@ func callTool(name string, args map[string]any) (string, bool) {
 			default:
 				return fmt.Sprintf("error: invalid mode %q (valid: compact, scope, files, count)", ms), true
 			}
+			if scopeModeFlag && mode != engine.ModeScope {
+				return fmt.Sprintf("error: conflicting arguments scope:true and mode:%q", ms), true
+			}
+		} else if scopeModeFlag {
+			mode = engine.ModeScope
 		}
 		defaultBudget := 1200
 		if mode == engine.ModeScope {
 			defaultBudget = 2000
 		}
-		budgetTok, err := positiveIntArg(args, "budget_tokens", defaultBudget)
+		budgetTok, err := positiveIntArgAny(args, defaultBudget, "budget_tokens", "budget")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -364,7 +480,11 @@ func callTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		maxMatches, err := positiveIntArg(args, "max_matches", 0)
+		maxMatches, err := positiveIntArgAny(args, 0, "max_matches", "limit")
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
+		maxDepth, err := positiveIntArgAny(args, 0, "depth", "max_depth")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -383,7 +503,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 			InvertMatch:   boolArg(args, "invert") || boolArg(args, "invert_match"),
 			SymbolsOnly:   boolArg(args, "symbols_only"),
 			IncludeHidden: boolArg(args, "hidden") || boolArg(args, "include_hidden"),
-			IncludeNoise:  boolArg(args, "include_noise"),
+			IncludeNoise:  boolArg(args, "include_noise") || boolArg(args, "no_ignore"),
 			IncludeTests:  boolArg(args, "include_tests"),
 			AllowRoot:     allowRoot,
 			Globs:         strSliceArg(args, "globs"),
@@ -393,6 +513,7 @@ func callTool(name string, args map[string]any) (string, bool) {
 			MaxMatches:    maxMatches,
 			MaxScopeLines: maxScopeLines,
 			ContextLines:  ctxLines,
+			MaxDepth:      maxDepth,
 		}
 		res, err := engine.Search(opts)
 		if err != nil {
@@ -421,14 +542,14 @@ func callTool(name string, args map[string]any) (string, bool) {
 		return out, false
 
 	case "outline":
-		if err := validateAllowedKeys(name, args, "path", "file", "budget_tokens"); err != nil {
+		if err := validateAllowedKeys(name, args, "path", "file", "budget_tokens", "budget"); err != nil {
 			return "error: " + err.Error(), true
 		}
 		path := expandUserPath(strArg(args, "path", "file"))
 		if path == "" {
 			return "error: path is required", true
 		}
-		budgetTok, err := positiveIntArg(args, "budget_tokens", 1500)
+		budgetTok, err := positiveIntArgAny(args, 1500, "budget_tokens", "budget")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -456,15 +577,19 @@ func callTool(name string, args map[string]any) (string, bool) {
 		return out, false
 
 	case "map":
-		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "budget_tokens", "exts", "globs", "hidden", "include_hidden", "include_noise", "allow_root"); err != nil {
+		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "cwd", "budget_tokens", "budget", "depth", "max_depth", "exts", "globs", "hidden", "include_hidden", "include_noise", "no_ignore", "allow_root"); err != nil {
 			return "error: " + err.Error(), true
 		}
 		allowRoot := boolArg(args, "allow_root")
-		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root"), allowRoot)
+		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root", "cwd"), allowRoot)
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		budgetTok, err := positiveIntArg(args, "budget_tokens", 1400)
+		budgetTok, err := positiveIntArgAny(args, 1400, "budget_tokens", "budget")
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
+		maxDepth, err := positiveIntArgAny(args, 0, "depth", "max_depth")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -473,8 +598,9 @@ func callTool(name string, args map[string]any) (string, bool) {
 			Globs:         strSliceArg(args, "globs"),
 			ExtFilter:     strSliceArg(args, "exts"),
 			IncludeHidden: boolArg(args, "hidden") || boolArg(args, "include_hidden"),
-			IncludeNoise:  boolArg(args, "include_noise"),
+			IncludeNoise:  boolArg(args, "include_noise") || boolArg(args, "no_ignore"),
 			AllowRoot:     allowRoot,
+			MaxDepth:      maxDepth,
 		})
 		if err != nil {
 			return "error: " + err.Error(), true
@@ -498,23 +624,40 @@ func callTool(name string, args map[string]any) (string, bool) {
 		return out, false
 
 	case "mac":
-		if err := validateAllowedKeys(name, args, "query", "pattern", "pat", "in_dir", "dir", "path", "directory", "name_only", "recent", "kind", "limit", "budget_tokens"); err != nil {
+		if err := validateAllowedKeys(name, args, "query", "pattern", "pat", "in_dir", "dir", "path", "directory", "cwd", "name_only", "name", "recent", "kind", "limit", "max_results", "budget_tokens", "budget"); err != nil {
 			return "error: " + err.Error(), true
 		}
-		limit, err := positiveIntArg(args, "limit", 35)
+		limit, err := positiveIntArgAny(args, 35, "limit", "max_results")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		budgetTok, err := positiveIntArg(args, "budget_tokens", 1000)
+		budgetTok, err := positiveIntArgAny(args, 1000, "budget_tokens", "budget")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		inDir := expandUserPath(strArg(args, "in_dir", "dir", "path", "directory"))
+		inDir := expandUserPath(strArg(args, "in_dir", "dir", "path", "directory", "cwd"))
 		qStr := strArg(args, "query", "pattern", "pat")
+		nameOnly := boolArg(args, "name_only")
+		if rawName, hasName := args["name"]; hasName && rawName != nil {
+			switch nv := rawName.(type) {
+			case bool:
+				nameOnly = nameOnly || nv
+			case string:
+				if s := strings.TrimSpace(nv); s != "" {
+					if qStr != "" {
+						return "error: pass either query (with name_only:true) or name as a filename query string, not both", true
+					}
+					nameOnly = true
+					qStr = s
+				}
+			default:
+				return fmt.Sprintf("error: name must be a boolean or filename query string, got %T", rawName), true
+			}
+		}
 		out, hits, ms, err := macos.Search(macos.SpotlightOptions{
 			Query:        qStr,
 			InDir:        inDir,
-			NameOnly:     boolArg(args, "name_only"),
+			NameOnly:     nameOnly,
 			Recent:       strArg(args, "recent"),
 			Kind:         strArg(args, "kind"),
 			Limit:        limit,
@@ -571,6 +714,7 @@ func toolSchemas() []map[string]any {
 					"mode":          map[string]any{"type": "string", "enum": []string{"compact", "scope", "files", "count"}},
 					"budget_tokens": intT,
 					"max_matches":   intT,
+					"depth":         intT,
 					"globs":         strArrT,
 					"exts":          strArrT,
 					"context_lines": intT,
@@ -594,9 +738,12 @@ func toolSchemas() []map[string]any {
 					"pattern":         strT,
 					"patterns":        strArrT,
 					"slices":          map[string]any{"type": "array", "items": strT, "description": "Line ranges or anchors e.g. ['a.py:55-66', 'b.ts:120'] (anchor auto-expands enclosing function)."},
+					"file":            strT,
+					"line":            intT,
 					"path":            pathProp,
 					"budget_tokens":   intT,
 					"max_scope_lines": intT,
+					"depth":           intT,
 					"globs":           strArrT,
 					"exts":            strArrT,
 					"hidden":          boolT,
@@ -615,6 +762,7 @@ func toolSchemas() []map[string]any {
 					"path":          pathProp,
 					"mode":          map[string]any{"type": "string", "enum": []string{"compact", "scope", "files"}},
 					"budget_tokens": intT,
+					"depth":         intT,
 					"globs":         strArrT,
 					"exts":          strArrT,
 					"hidden":        boolT,
@@ -645,6 +793,7 @@ func toolSchemas() []map[string]any {
 				"properties": map[string]any{
 					"path":          pathProp,
 					"budget_tokens": intT,
+					"depth":         intT,
 					"globs":         strArrT,
 					"exts":          strArrT,
 					"hidden":        boolT,

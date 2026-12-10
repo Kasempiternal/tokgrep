@@ -10,13 +10,14 @@ import (
 
 	"github.com/kasempiternal/tokgrep/internal/budget"
 	"github.com/kasempiternal/tokgrep/internal/engine"
+	"github.com/kasempiternal/tokgrep/internal/ignore"
 	"github.com/kasempiternal/tokgrep/internal/lang"
 	"github.com/kasempiternal/tokgrep/internal/macos"
 	"github.com/kasempiternal/tokgrep/internal/mcp"
 	"github.com/kasempiternal/tokgrep/internal/telemetry"
 )
 
-const version = "1.4.0"
+const version = "1.5.0"
 
 func usage() {
 	fmt.Print(`tokgrep ` + version + ` - Token-mindful, scope-aware agent search engine
@@ -28,7 +29,7 @@ USAGE:
   tokgrep slice <file:start-end|file:line>... Batch line-numbered slices or enclosing-scope anchors
   tokgrep sym <name> [path...]                Find symbol definitions first
   tokgrep outline <file...>                   Structural skeleton with Lstart-Lend ranges
-  tokgrep map [path]                          Token-budgeted repo architecture map
+  tokgrep map [path] [--depth N]              Token-budgeted repo architecture map
   tokgrep mac [query] [--recent 15m] [--in ~] macOS Spotlight + cross-platform fs search
   tokgrep mcp                                 Start stdio MCP server
   tokgrep stats                               Show cumulative token savings telemetry
@@ -39,6 +40,7 @@ FLAGS (search / scope / sym):
   -c, --count              Per-file hit counts only
   -m, --mode <mode>        compact | scope | files | count | json
   -q, -e, --query <pat>    Add pattern (repeatable; compatible with grep/rg -e)
+  -p, --path <path>        Target file/dir path (repeatable; or pass positionally)
   -b, --budget <tokens>    Output token budget (default: 1200, scope: 2000)
   -t, --type <lang>        Language filter (py, ts, js, go, swift, rust, cpp, md, ...)
   --ext <ext>              Extension filter (repeatable or comma-separated: --ext py,ts)
@@ -52,10 +54,11 @@ FLAGS (search / scope / sym):
   -C, -A, -B <n>           Context lines around matches (prefer -s for full functions)
   --max-line <chars>       Max chars per line before centered match window (default: 180)
   --max-per-file <n>       Max hits shown per file before overflow note
-  --max-matches <n>        Cap total matched hits across all files
+  --max-matches <n>        Cap total matched hits across all files (aliases: --max-lines, --limit)
   --max-scope-lines <n>    Max lines per enclosing block before smart elision (default: 55)
+  --depth, --max-depth <n> Limit directory traversal depth (1 = root files only)
   --tests                  Do not demote test files in ranking
-  --all, -u                Include noise files (lockfiles, minified, dist, .gitignored)
+  --all, -u, --no-ignore   Include noise files (lockfiles, minified, dist, .gitignored)
   --hidden                 Include hidden dotfiles/dotdirs and .jsonl/.log logs
   --allow-root             Allow walking bare "/" or "$HOME" directly
   --no-fallback            Disable zero-hit automatic recovery
@@ -101,6 +104,18 @@ func splitInlineFlag(arg string) (flagName, val string, hasVal bool) {
 		}
 	}
 	return arg, "", false
+}
+
+func expandUserPath(raw string) string {
+	if raw == "~" || strings.HasPrefix(raw, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if raw == "~" {
+				return home
+			}
+			return filepath.Join(home, raw[2:])
+		}
+	}
+	return raw
 }
 
 var typeExtensions = map[string][]string{
@@ -215,6 +230,7 @@ func main() {
 		runSearch(args)
 		return
 	case "mcp":
+		ignore.EnableAsyncDirtyRefresh()
 		if err := mcp.ServeStdio(); err != nil {
 			fail(err.Error())
 		}
@@ -242,6 +258,22 @@ func main() {
 		return
 	case "batch":
 		runSearch(args[1:])
+		return
+	case "search":
+		if len(args) >= 2 {
+			a1 := args[1]
+			if strings.HasPrefix(a1, "-") {
+				runSearch(args[1:])
+				return
+			}
+			if _, serr := os.Stat(a1); serr != nil {
+				if len(args) >= 3 || (!strings.Contains(a1, "/") && !strings.HasPrefix(a1, ".") && !strings.HasPrefix(a1, "~")) {
+					runSearch(args[1:])
+					return
+				}
+			}
+		}
+		runSearch(args)
 		return
 	default:
 		runSearch(args)
@@ -299,7 +331,7 @@ func runSearch(rawArgs []string) {
 			} else if opts.Mode == engine.ModeScope {
 				opts.Mode = engine.ModeCompact
 			}
-		case "-l", "--files", "--files-with-matches":
+		case "-l", "--files", "--files-with-matches", "--files-only":
 			if parseBoolFlag(a, inlineVal, hasInline) {
 				opts.Mode = engine.ModeFiles
 			} else if opts.Mode == engine.ModeFiles {
@@ -321,6 +353,12 @@ func runSearch(rawArgs []string) {
 			}
 		case "-q", "--query", "-e", "--regexp":
 			opts.Patterns = append(opts.Patterns, needVal())
+		case "-p", "--path":
+			v := needVal()
+			if v == "" {
+				fail("empty value for flag " + a)
+			}
+			opts.Paths = append(opts.Paths, expandUserPath(v))
 		case "-b", "--budget":
 			opts.BudgetTokens = parsePositiveInt(a, needVal())
 			budgetSet = true
@@ -355,15 +393,17 @@ func runSearch(rawArgs []string) {
 			opts.MaxLineLen = parsePositiveInt(a, needVal())
 		case "--max-per-file":
 			opts.MaxPerFile = parsePositiveInt(a, needVal())
-		case "--max-matches":
+		case "--max-matches", "--max-lines", "--limit":
 			opts.MaxMatches = parsePositiveInt(a, needVal())
 		case "--max-scope-lines":
 			opts.MaxScopeLines = parsePositiveInt(a, needVal())
+		case "--depth", "--max-depth":
+			opts.MaxDepth = parsePositiveInt(a, needVal())
 		case "--symbols-only":
 			opts.SymbolsOnly = parseBoolFlag(a, inlineVal, hasInline)
 		case "--tests":
 			opts.IncludeTests = parseBoolFlag(a, inlineVal, hasInline)
-		case "--all", "-u":
+		case "--all", "-u", "--no-ignore":
 			opts.IncludeNoise = parseBoolFlag(a, inlineVal, hasInline)
 		case "--hidden":
 			opts.IncludeHidden = parseBoolFlag(a, inlineVal, hasInline)
@@ -372,9 +412,6 @@ func runSearch(rawArgs []string) {
 		case "--no-fallback":
 			opts.NoFallback = parseBoolFlag(a, inlineVal, hasInline)
 		default:
-			if a == "-p" || a == "--path" {
-				fail(fmt.Sprintf("unknown flag %q (hint: pass target paths positionally: tokgrep \"<pattern>\" <path...>)", raw))
-			}
 			if strings.HasPrefix(raw, "-") && len(raw) > 1 {
 				fail(fmt.Sprintf("unknown flag %q (run 'tokgrep --help' for valid flags)", raw))
 			}
@@ -389,7 +426,14 @@ func runSearch(rawArgs []string) {
 		opts.Patterns = []string{positional[0]}
 		positional = positional[1:]
 	}
-	opts.Paths = positional
+	if len(opts.Patterns) > 0 && len(opts.Paths) > 0 && len(positional) == 1 && positional[0] == "batch" {
+		if _, serr := os.Stat("batch"); serr != nil {
+			positional = nil
+		}
+	}
+	for _, p := range positional {
+		opts.Paths = append(opts.Paths, expandUserPath(p))
+	}
 	if len(opts.Paths) == 0 {
 		opts.Paths = []string{"."}
 	}
@@ -459,11 +503,17 @@ func runOutline(args []string) {
 			return
 		case "-b", "--budget":
 			budgetTok = parsePositiveInt(a, needVal())
+		case "-p", "--path":
+			v := needVal()
+			if v == "" {
+				fail("empty value for " + a)
+			}
+			paths = append(paths, expandUserPath(v))
 		default:
 			if strings.HasPrefix(raw, "-") {
 				fail("unknown outline flag " + raw)
 			}
-			paths = append(paths, raw)
+			paths = append(paths, expandUserPath(raw))
 		}
 	}
 	if len(paths) == 0 {
@@ -519,8 +569,12 @@ func runSlice(args []string) {
 		case "-h", "--help":
 			usage()
 			return
-		case "-d", "--dir", "--path":
-			opts.BaseDir = needVal()
+		case "-d", "--dir", "-p", "--path":
+			v := needVal()
+			if v == "" {
+				fail("empty value for " + a)
+			}
+			opts.BaseDir = expandUserPath(v)
 		case "-b", "--budget":
 			opts.BudgetTokens = parsePositiveInt(a, needVal())
 		case "--max-line":
@@ -579,11 +633,19 @@ func runMap(args []string) {
 			return
 		case "-b", "--budget":
 			opts.BudgetTokens = parsePositiveInt(a, needVal())
+		case "-d", "--depth", "--max-depth":
+			opts.MaxDepth = parsePositiveInt(a, needVal())
+		case "-p", "--path":
+			v := needVal()
+			if v == "" {
+				fail("empty value for " + a)
+			}
+			root = expandUserPath(v)
 		case "-t", "--type", "--ext":
 			opts.ExtFilter = append(opts.ExtFilter, expandTypeExts(needVal())...)
 		case "-g", "--glob":
 			opts.Globs = append(opts.Globs, needVal())
-		case "--all", "-u":
+		case "--all", "-u", "--no-ignore":
 			opts.IncludeNoise = parseBoolFlag(a, inlineVal, hasInline)
 		case "--hidden":
 			opts.IncludeHidden = parseBoolFlag(a, inlineVal, hasInline)
@@ -593,7 +655,7 @@ func runMap(args []string) {
 			if strings.HasPrefix(raw, "-") {
 				fail("unknown map flag " + raw)
 			}
-			root = raw
+			root = expandUserPath(raw)
 		}
 	}
 	abs, err := filepath.Abs(root)
@@ -643,8 +705,12 @@ func runMac(args []string) {
 		case "-h", "--help":
 			usage()
 			return
-		case "--in", "-d":
-			opts.InDir = needVal()
+		case "--in", "--in-dir", "-d", "-p", "--path":
+			v := needVal()
+			if v == "" {
+				fail("empty value for " + a)
+			}
+			opts.InDir = expandUserPath(v)
 		case "--name", "-n":
 			opts.NameOnly = parseBoolFlag(a, inlineVal, hasInline)
 		case "--recent", "-r":

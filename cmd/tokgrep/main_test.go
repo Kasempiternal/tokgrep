@@ -47,9 +47,38 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(verOut), "tokgrep "+version) {
 		t.Fatalf("expected version %q from bare -v, got err=%v out=%q", version, err, string(verOut))
 	}
-	// Actionable hints for -p and repeated -s, plus --max-matches support
-	if pOut, pErr := exec.Command(bin, "-p", repoRoot, "ServeStdio").CombinedOutput(); pErr == nil || !strings.Contains(string(pOut), "pass target paths positionally") {
-		t.Fatalf("expected actionable -p hint, got err=%v out=%q", pErr, string(pOut))
+	runCLI := func(args ...string) string {
+		c := exec.Command(bin, args...)
+		c.Env = append(c.Environ(), "TOKGREP_NO_TELEMETRY=1")
+		o, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("tokgrep %v failed: %v\n%s", args, err, string(o))
+		}
+		return string(o)
+	}
+
+	// -p/--path explicit target paths (search, --path=, batch, multi -p, literal "map" pattern, and fail-closed errors)
+	if pOut := runCLI("-p", repoRoot, "ServeStdio"); !strings.Contains(pOut, "ServeStdio") {
+		t.Fatalf("expected -p <dir> <pat> to match ServeStdio, got:\n%s", pOut)
+	}
+	if pEqOut := runCLI("--path="+filepath.Join(repoRoot, "internal/mcp"), "ServeStdio"); !strings.Contains(pEqOut, "ServeStdio") {
+		t.Fatalf("expected --path=<dir> <pat> to match ServeStdio, got:\n%s", pEqOut)
+	}
+	if bpOut := runCLI("batch", "-p", filepath.Join(repoRoot, "internal/mcp"), "-q", "ServeStdio", "-q", "toolSchemas"); !strings.Contains(bpOut, "ServeStdio") || !strings.Contains(bpOut, "toolSchemas") {
+		t.Fatalf("expected batch -p <dir> -q ... to match both patterns, got:\n%s", bpOut)
+	}
+	if pbOut := runCLI("-p", filepath.Join(repoRoot, "internal/mcp"), "batch", "-q", "ServeStdio", "-q", "toolSchemas"); !strings.Contains(pbOut, "ServeStdio") || !strings.Contains(pbOut, "toolSchemas") || strings.Contains(pbOut, "tokgrep warn:") {
+		t.Fatalf("expected -p <dir> batch -q ... to run cleanly without missing-path warning, got:\n%s", pbOut)
+	}
+	if missPatErr := exec.Command(bin, "-p", repoRoot).Run(); missPatErr == nil {
+		t.Fatalf("expected exit error for -p without pattern")
+	} else if ee, ok := missPatErr.(*exec.ExitError); !ok || ee.ExitCode() != 2 {
+		t.Fatalf("expected exit code 2 for -p without pattern, got %v", missPatErr)
+	}
+	if emptyPathErr := exec.Command(bin, "-p", "", "ServeStdio").Run(); emptyPathErr == nil {
+		t.Fatalf("expected exit error for empty -p value")
+	} else if ee, ok := emptyPathErr.(*exec.ExitError); !ok || ee.ExitCode() != 2 {
+		t.Fatalf("expected exit code 2 for empty -p value, got %v", emptyPathErr)
 	}
 	if sOut, sErr := exec.Command(bin, "-s", "ServeStdio", "-s", "MissingPat", repoRoot).CombinedOutput(); sErr == nil || !strings.Contains(string(sOut), "-s -q") {
 		t.Fatalf("expected actionable repeated -s hint, got err=%v out=%q", sErr, string(sOut))
@@ -93,5 +122,65 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 	}
 	if !strings.Contains(string(telRaw), `"cmd":"mcp:tokgrep_search"`) || !strings.Contains(string(telRaw), `"repo_id":`) {
 		t.Fatalf("expected normalized mcp:tokgrep_search telemetry, got:\n%s", string(telRaw))
+	}
+
+	// v1.5.0 CLI ergonomic flags: map --depth/-d/-p, --no-ignore, --max-lines, --files-only, search subcommand, mac --in-dir
+	tmp := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tmp, ".gitignore"), []byte("ignored.go\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp, "root.go"), []byte("package p\nfunc RootHit() {}\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp, "ignored.go"), []byte("package p\nfunc IgnoredHit() {}\n"), 0644)
+	_ = os.MkdirAll(filepath.Join(tmp, "sub", "deep"), 0755)
+	_ = os.WriteFile(filepath.Join(tmp, "sub", "deep", "nested.go"), []byte("package d\nfunc DeepHit() {}\n"), 0644)
+
+	if mOut := runCLI("map", "--depth", "1", "-p", tmp); !strings.Contains(mOut, "root.go") || strings.Contains(mOut, "nested.go") {
+		t.Fatalf("map --depth 1 -p failed:\n%s", mOut)
+	}
+	if mOut2 := runCLI("map", "-d", "1", tmp); strings.Contains(mOut2, "nested.go") {
+		t.Fatalf("map -d 1 leaked deep file:\n%s", mOut2)
+	}
+	if niOut := runCLI("--no-ignore", "IgnoredHit", tmp); !strings.Contains(niOut, "ignored.go") {
+		t.Fatalf("--no-ignore missed gitignored file:\n%s", niOut)
+	}
+	if foOut := runCLI("search", "--files-only", "--max-lines", "1", "Hit", tmp); !strings.Contains(foOut, "1 hits") {
+		t.Fatalf("search --files-only --max-lines failed:\n%s", foOut)
+	}
+	if srOut := runCLI("search", "RootHit", tmp); !strings.Contains(srOut, "root.go") {
+		t.Fatalf("tokgrep search <pattern> <path> failed:\n%s", srOut)
+	}
+	if mpOut := runCLI("-p", filepath.Join(tmp, "sub"), "-p", filepath.Join(tmp, "root.go"), "Hit"); !strings.Contains(mpOut, "root.go") || !strings.Contains(mpOut, "nested.go") {
+		t.Fatalf("multi -p failed:\n%s", mpOut)
+	}
+	_ = os.WriteFile(filepath.Join(tmp, "dict.go"), []byte("package p\nvar m = map[string]int{}\n"), 0644)
+	if litMapOut := runCLI("-p", tmp, "map"); !strings.Contains(litMapOut, "dict.go") {
+		t.Fatalf("-p <dir> map should search literal 'map', got:\n%s", litMapOut)
+	}
+	if macOut := runCLI("mac", "root", "--in-dir", tmp, "--limit", "5"); !strings.Contains(macOut, "root.go") {
+		t.Fatalf("mac --in-dir failed:\n%s", macOut)
+	}
+	if macPOut := runCLI("mac", "root", "-p", tmp, "--limit", "5"); !strings.Contains(macPOut, "root.go") {
+		t.Fatalf("mac -p failed:\n%s", macPOut)
+	}
+	if outP := runCLI("outline", "-p", filepath.Join(tmp, "root.go")); !strings.Contains(outP, "RootHit") {
+		t.Fatalf("outline -p failed:\n%s", outP)
+	}
+
+	// CLI tilde expansion on --path=~/... across search, map, and slice (using isolated HOME)
+	runWithHome := func(home string, args ...string) string {
+		c := exec.Command(bin, args...)
+		c.Env = append(c.Environ(), "TOKGREP_NO_TELEMETRY=1", "HOME="+home)
+		o, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("tokgrep %v (HOME=%s) failed: %v\n%s", args, home, err, string(o))
+		}
+		return string(o)
+	}
+	if tSearch := runWithHome(tmp, "--path=~/sub", "DeepHit"); !strings.Contains(tSearch, "nested.go") {
+		t.Fatalf("--path=~/sub search failed:\n%s", tSearch)
+	}
+	if tMap := runWithHome(tmp, "map", "--path=~/sub"); !strings.Contains(tMap, "nested.go") {
+		t.Fatalf("map --path=~/sub failed:\n%s", tMap)
+	}
+	if tSlice := runWithHome(tmp, "slice", "-p", "~/sub", "deep/nested.go:1-2"); !strings.Contains(tSlice, "DeepHit") {
+		t.Fatalf("slice -p ~/sub failed:\n%s", tSlice)
 	}
 }

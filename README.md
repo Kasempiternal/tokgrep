@@ -68,13 +68,13 @@ tokgrep -q <p1> -q <p2> ... [path...]       # Single-pass multi-query batch sear
 tokgrep slice <file:start-end|file:line>... # Batch line-numbered slices or enclosing-function anchors in 1 call
 tokgrep sym <name> [path...]                # Symbol definitions ranked first
 tokgrep outline <file...>                   # Structural skeleton with Lstart-Lend ranges
-tokgrep map [path]                          # Token-budgeted repository architecture map
+tokgrep map [path] [--depth N]              # Token-budgeted repository architecture map
 tokgrep mac [query] [--in <dir>] [--recent 15m]  # macOS Spotlight + cross-platform bounded fs walk
 tokgrep mcp                                 # Stdio JSON-RPC MCP server
 tokgrep stats                               # Cumulative token savings telemetry
 ```
 
-Supports standard `grep` and `rg` muscle-memory flags (`-rn`, `-E`, `-w`, `-i`, `-F`, `-v`, `-l`, `-c`, `-t py`, `-e pat`, `-C 3`, `-A 5`, `-B 2`, `--hidden`, `--include`, `--exclude-dir`).
+Supports standard `grep` and `rg` muscle-memory flags (`-rn`, `-E`, `-w`, `-i`, `-F`, `-v`, `-l`, `-c`, `-t py`, `-e pat`, `-p <path>`, `-C 3`, `-A 5`, `-B 2`, `--depth N`, `--max-lines N`, `--files-only`, `--no-ignore`, `--hidden`, `--include`, `--exclude-dir`), explicit `search`/`batch` subcommands, and streaming FIFOs / process substitutions.
 
 ---
 
@@ -99,7 +99,7 @@ Ready-to-use integrations are included for:
 - [Codex CLI](integrations/codex/config.toml)
 - [Antigravity (`mcp_config.json` & `SKILL.md`)](integrations/antigravity/)
 
-Exposes 6 lean, strict schema-validated MCP tools (`~3.5 KB` total schema): `tokgrep_search`, `tokgrep_scope` (pattern scopes OR batched line-numbered `slices: ["file:start-end", "file:line"]`), `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map`, and `tokgrep_mac`. Automatically expands `~`, prints `Lstart-Lend★` spans on definition hits, handles multi-line Python signatures, supports `hidden: true` (including `.jsonl`/`.log` session logs) and `invert: true` (`-v`), normalizes common alias keys (`dir`/`directory`, `pat`/`queries`), blocks accidental root `/` and bare `$HOME` walks in `<1ms`, and skips cloud-synced placeholder folders.
+Exposes 6 lean, strict schema-validated MCP tools (`~3.6 KB` total schema): `tokgrep_search` (with `depth`), `tokgrep_scope` (pattern scopes, `file`+`line`, or batched line-numbered `slices: ["file:start-end", "file:line"]`), `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map` (with `depth`), and `tokgrep_mac`. Automatically expands `~`, prints `Lstart-Lend★` spans on definition hits, handles multi-line Python signatures, supports `hidden: true` (including `.jsonl`/`.log` session logs) and `invert: true` (`-v`), normalizes common alias keys (`dir`/`cwd`, `pat`/`queries`, `budget`, `limit`), blocks accidental root `/` and bare `$HOME` walks in `<1ms`, and skips cloud-synced placeholder folders.
 
 ---
 

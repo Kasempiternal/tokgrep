@@ -194,11 +194,98 @@ func TestMCPScopeSlicesAndLeanSchemaBudget(t *testing.T) {
 		t.Fatal("expected error when passing slices to tokgrep_search")
 	}
 
-	rawSchemas, err := json.Marshal(toolSchemas())
+	schemas := toolSchemas()
+	rawSchemas, err := json.Marshal(schemas)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rawSchemas) > 3800 {
 		t.Fatalf("MCP toolSchemas regressed above lean budget: %d bytes (limit 3800)", len(rawSchemas))
+	}
+	checkedDepth := map[string]bool{"tokgrep_map": false, "tokgrep_search": false, "tokgrep_scope": false, "tokgrep_batch": false}
+	for _, tool := range schemas {
+		name, _ := tool["name"].(string)
+		if _, want := checkedDepth[name]; !want {
+			continue
+		}
+		schema, _ := tool["inputSchema"].(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		depthProp, ok := props["depth"].(map[string]any)
+		if !ok || depthProp["type"] != "integer" {
+			t.Fatalf("expected %s inputSchema.properties.depth to be integer, got %+v", name, props["depth"])
+		}
+		if name == "tokgrep_scope" {
+			fileProp, okF := props["file"].(map[string]any)
+			lineProp, okL := props["line"].(map[string]any)
+			if !okF || fileProp["type"] != "string" || !okL || lineProp["type"] != "integer" {
+				t.Fatalf("expected tokgrep_scope inputSchema to advertise file(string)+line(integer), got file=%+v line=%+v", props["file"], props["line"])
+			}
+		}
+		checkedDepth[name] = true
+	}
+	for name, seen := range checkedDepth {
+		if !seen {
+			t.Fatalf("expected schema for %s", name)
+		}
+	}
+}
+
+func TestMCPRuntimeAliasesAndFailClosedConflicts(t *testing.T) {
+	t.Setenv("TOKGREP_NO_TELEMETRY", "1")
+	okCases := []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"tokgrep_search", map[string]any{"Pattern": "ServeStdio", "Path": ".", "scope": true, "budget": float64(1800)}, "func ServeStdio"},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "scope": ".", "limit": float64(1)}, "ServeStdio"},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "depth": float64(1)}, "ServeStdio"},
+		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio", "toolSchemas"}, "cwd": ".", "budget": float64(1200)}, "ServeStdio"},
+		{"tokgrep_scope", map[string]any{"file": "server.go", "line": float64(40)}, "func ServeStdio"},
+		{"tokgrep_scope", map[string]any{"path": ".", "file": "server.go", "line": float64(40)}, "func ServeStdio"},
+		{"tokgrep_scope", map[string]any{"file": "server.go", "pattern": "ServeStdio"}, "func ServeStdio"},
+		{"tokgrep_map", map[string]any{"cwd": ".", "depth": float64(1), "budget": float64(1000)}, "server.go"},
+		{"tokgrep_mac", map[string]any{"in_dir": ".", "name": "server", "max_results": float64(5), "budget": float64(800)}, "server.go"},
+		{"tokgrep_mac", map[string]any{"in_dir": ".", "query": "server", "name": true}, "server.go"},
+	}
+	for _, tc := range okCases {
+		txt, isErr := callTool(tc.tool, tc.args)
+		if isErr || !strings.Contains(txt, tc.want) {
+			t.Fatalf("%s(%v) failed: isErr=%v txt=%q", tc.tool, tc.args, isErr, txt)
+		}
+	}
+
+	errCases := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "scope": "sub"}},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "Path": "."}},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "scope": float64(1)}},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "scope": true, "mode": "compact"}},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "budget": float64(500), "budget_tokens": float64(1200)}},
+		{"tokgrep_scope", map[string]any{"file": "server.go", "slices": []any{"server.go:40-44"}}},
+		{"tokgrep_scope", map[string]any{"file": "server.go", "line": nil, "slices": []any{"server.go:40-44"}}},
+		{"tokgrep_mac", map[string]any{"in_dir": ".", "query": "a", "name": "b"}},
+		{"tokgrep_map", map[string]any{"path": ".", "depth": float64(0)}},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "depth": float64(0)}},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "depth": float64(1 << 63)}},
+		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio"}, "path": ".", "budget": float64(-1)}},
+	}
+	for _, tc := range errCases {
+		if txt, isErr := callTool(tc.tool, tc.args); !isErr {
+			t.Fatalf("expected fail-closed error for %s(%v), got txt=%q", tc.tool, tc.args, txt)
+		}
+	}
+
+	depthTmp := t.TempDir()
+	_ = os.WriteFile(filepath.Join(depthTmp, "root.go"), []byte("package p\nfunc DepthNeedle() {}\n"), 0644)
+	_ = os.MkdirAll(filepath.Join(depthTmp, "sub"), 0755)
+	_ = os.WriteFile(filepath.Join(depthTmp, "sub", "deep.go"), []byte("package s\nfunc DepthNeedle() {}\n"), 0644)
+	if txt, isErr := callTool("tokgrep_search", map[string]any{"pattern": "DepthNeedle", "path": depthTmp, "depth": float64(1)}); isErr || !strings.Contains(txt, "root.go") || strings.Contains(txt, "deep.go") {
+		t.Fatalf("tokgrep_search depth=1 failed: isErr=%v txt=%q", isErr, txt)
+	}
+	if txt, isErr := callTool("tokgrep_map", map[string]any{"path": depthTmp, "depth": float64(1)}); isErr || !strings.Contains(txt, "root.go") || strings.Contains(txt, "deep.go") {
+		t.Fatalf("tokgrep_map depth=1 failed: isErr=%v txt=%q", isErr, txt)
 	}
 }
