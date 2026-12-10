@@ -67,6 +67,21 @@ class CollectTelemetryTest(unittest.TestCase):
                     json.dumps({"timestamp": "2026-12-01T10:02:00Z", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": fake_user_dir + "/b.py"}}]}}),
                     json.dumps({"timestamp": "2026-12-01T10:03:00Z", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "rg -C 3 foo src/"}}]}}),
                     json.dumps({"timestamp": "2026-12-01T10:04:00Z", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": fake_user_dir + "/a.py"}}]}}),
+                    json.dumps({"timestamp": "2026-12-01T10:05:00Z", "message": {"content": [{"type": "tool_result", "content": 'error: unknown argument "budget" for tokgrep_batch'}]}}),
+                    json.dumps({"timestamp": "2026-12-01T10:06:00Z", "message": {"content": [{"type": "tool_result", "content": 'tokgrep error: unknown map flag --depth'}]}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            agy_dir = base / ".gemini" / "antigravity" / "brain" / "sess1" / ".system_generated" / "logs"
+            agy_dir.mkdir(parents=True)
+            (agy_dir / "transcript.jsonl").write_text(
+                "\n".join([
+                    json.dumps({"created_at": "2026-12-01T10:10:00Z", "type": "PLANNER_RESPONSE", "thinking": 'error: unknown argument "budget" for tokgrep_batch'}),
+                    json.dumps({"created_at": "2026-12-01T10:11:00Z", "type": "GENERIC", "status": "DONE", "content": "Showing lines 1-2 of 2\n1: tokgrep error: unknown map flag --depth"}),
+                    json.dumps({"created_at": "2026-12-01T10:12:00Z", "type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n\nCommand output:\ntokgrep error: unknown map flag --depth\n"}),
+                    json.dumps({"created_at": "2026-12-01T10:13:00Z", "type": "GENERIC", "status": "ERROR", "error": 'error: unknown argument "scope" for tokgrep_search'}),
+                    json.dumps({"created_at": "2026-12-01T10:14:00Z", "type": "GENERIC", "status": "DONE", "content": "Command exited with code 2.\n\nCommand output:\ntokgrep error: unknown map flag -d\n"}),
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -94,6 +109,7 @@ class CollectTelemetryTest(unittest.TestCase):
             self.assertEqual(sess["tokgrep_actions"], 1)
             self.assertEqual(sess["excluded_remote_or_pipe_grep"], 2)
             self.assertEqual(sess["shell_bypass_reasons"], {"context_window_flags_CAB": 1})
+            self.assertEqual(sess["tokgrep_error_turns"], {"mcp_unknown_arg": 2, "cli_unknown_flag": 2})
             self.assertEqual(sess["search_to_read_chaining"]["tokgrep_scope"]["followed_by_read"], 0)
             self.assertEqual(sess["search_to_read_chaining"]["raw_or_native"]["followed_by_read"], 1)
             blob = json.dumps(payload)

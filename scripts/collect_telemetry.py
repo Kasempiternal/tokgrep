@@ -22,6 +22,9 @@ SHELL_SEARCH_RE = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:rg|grep|egrep|fgrep|
 STANDALONE_LOCAL_SEARCH_RE = re.compile(r"(?:^|&&|\|\||;|\$\()\s*(?:sudo\s+)?(?:rg|grep|egrep|fgrep|find)\b")
 REMOTE_EXEC_PREFIX_RE = re.compile(r"^\s*(?:kubectl|tsh|ssh|docker\s+(?:exec|logs)|sky\s+(?:exec|logs))\b")
 TOKGREP_CLI_RE = re.compile(r"(?:^|[;&|]\s*)(?:[\w./~-]+/)?(?:tokgrep|agrep)\b")
+MCP_UNKNOWN_ARG_RE = re.compile(r'(?:^|\n)(?:error: )?unknown argument "[A-Za-z0-9_-]+" for (?:tokgrep|agrep)_[a-z]+')
+CLI_UNKNOWN_FLAG_RE = re.compile(r'(?:^|\n)tokgrep error: unknown (?:(?:map|slice|mac|outline) )?flag (?:"-[A-Za-z0-9_-]+"|-[A-Za-z0-9_-]+)')
+ROOT_WALK_ERR_RE = re.compile(r'(?:^|\n)(?:tokgrep )?error: refusing to walk (?:filesystem root|bare home directory)')
 
 
 def is_out_of_scope_shell_grep(cmd: str) -> bool:
@@ -351,6 +354,61 @@ def extract_turn_actions_codex(filepath: str, cutoff_dt: dt.datetime | None = No
     return turns
 
 
+def _extract_tool_error_texts(obj: dict, harness: str) -> list[str]:
+    texts: list[str] = []
+    if harness == "claude_code":
+        content = (obj.get("message") or {}).get("content")
+        if isinstance(content, list):
+            for blk in content:
+                if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                    raw = blk.get("content")
+                    if isinstance(raw, str):
+                        texts.append(raw)
+                    elif isinstance(raw, list):
+                        for item in raw:
+                            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                                texts.append(item["text"])
+    elif harness == "codex":
+        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
+        if payload.get("type") == "function_call_output" and isinstance(payload.get("output"), str):
+            texts.append(payload["output"])
+    elif harness == "antigravity":
+        if obj.get("type") != "GENERIC":
+            return texts
+        err = obj.get("error")
+        if isinstance(err, str) and err:
+            texts.append(err)
+            return texts
+        content = obj.get("content")
+        if isinstance(content, str) and "Command exited with code " in content and "Command exited with code 0." not in content and "Command output:" in content:
+            _, _, cmd_out = content.partition("Command output:")
+            texts.append(cmd_out.lstrip("\r\n"))
+    return texts
+
+
+def count_tokgrep_errors(filepath: str, harness: str, cutoff_dt: dt.datetime | None = None) -> Counter[str]:
+    errs: Counter[str] = Counter()
+    with open(filepath, "r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            if "unknown argument" not in line and "tokgrep error:" not in line and "refusing to walk" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict) or not _line_in_window(obj, cutoff_dt):
+                continue
+            for text in _extract_tool_error_texts(obj, harness):
+                clean = text.replace("\r\n", "\n").replace("\r", "\n")
+                if MCP_UNKNOWN_ARG_RE.search(clean):
+                    errs["mcp_unknown_arg"] += 1
+                if CLI_UNKNOWN_FLAG_RE.search(clean):
+                    errs["cli_unknown_flag"] += 1
+                if ROOT_WALK_ERR_RE.search(clean):
+                    errs["root_walk_blocked"] += 1
+    return errs
+
+
 def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None = None) -> dict:
     base = home or pathlib.Path.home()
     cutoff = now_ts - (hours * 3600.0)
@@ -363,6 +421,7 @@ def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None
 
     by_harness: dict[str, dict] = {}
     bypass_reasons: Counter[str] = Counter()
+    error_turns: Counter[str] = Counter()
     chain_denom: Counter[str] = Counter()
     chain_numer: Counter[str] = Counter()
 
@@ -371,6 +430,7 @@ def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None
         counts = Counter()
         active_sessions = 0
         for fpath in matched_files:
+            error_turns.update(count_tokgrep_errors(fpath, harness, cutoff_dt=cutoff_dt))
             turns = extractor(fpath, cutoff_dt=cutoff_dt)
             if turns:
                 active_sessions += 1
@@ -434,6 +494,7 @@ def audit_recent_sessions(hours: float, now_ts: float, home: pathlib.Path | None
         "tokgrep_actions": tot_tok,
         "excluded_remote_or_pipe_grep": tot_excluded,
         "tokgrep_adoption_pct": round(100.0 * tot_tok / tot_searches, 2) if tot_searches else 0.0,
+        "tokgrep_error_turns": dict(error_turns.most_common()),
         "shell_bypass_reasons": dict(bypass_reasons.most_common()),
         "search_to_read_chaining": chaining,
         "by_harness": by_harness,
@@ -467,6 +528,13 @@ def derive_recommendations(cum: dict, last24: dict, sess: dict) -> list[str]:
         top_reason, top_cnt = next(iter(bypasses.items()))
         recs.append(
             f"Top {w_lbl} local shell-search bypass: '{top_reason}' ({top_cnt} local rg/grep/find calls across {sess['sessions_modified']} active transcripts; true local tokgrep share {sess['tokgrep_adoption_pct']:.1f}%, excluding {sess.get('excluded_remote_or_pipe_grep', 0)} remote/pipe greps)."
+        )
+    err_turns = sess.get("tokgrep_error_turns") or {}
+    if err_turns:
+        tot_errs = sum(err_turns.values())
+        breakdown = ", ".join(f"{k}={v}" for k, v in err_turns.items())
+        recs.append(
+            f"CLI/MCP argument friction ({w_lbl}): {tot_errs} error turns detected ({breakdown})."
         )
     w_slow = int(last24.get("slow_gt_250ms", 0) if last24.get("calls") else cum["slow_gt_250ms"])
     if w_slow > 0:
@@ -536,6 +604,9 @@ def render_markdown(payload: dict) -> str:
     lines.append(
         f"- **Search -> Immediate Read Follow-Up Rate:** `tokgrep_scope` `{ch['tokgrep_scope']['follow_up_read_pct']}%` (`{ch['tokgrep_scope']['followed_by_read']}/{ch['tokgrep_scope']['searches']}`) vs `tokgrep_search/other` `{ch['tokgrep_non_scope']['follow_up_read_pct']}%` vs `raw/native` `{ch['raw_or_native']['follow_up_read_pct']}%`"
     )
+    if sess.get("tokgrep_error_turns"):
+        errs = ", ".join(f"`{k}`={v}" for k, v in sess["tokgrep_error_turns"].items())
+        lines.append(f"- **tokgrep Error Turns:** {errs}")
     if sess["shell_bypass_reasons"]:
         byp = ", ".join(f"`{k}`={v}" for k, v in sess["shell_bypass_reasons"].items())
         lines.append(f"- **Shell Bypass Classes:** {byp}")
