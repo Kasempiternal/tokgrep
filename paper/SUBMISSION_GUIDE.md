@@ -25,7 +25,8 @@ Everything needed to publish as an independent individual author (`Izotz Cristob
 - **License:** `CC BY 4.0`
 - **Code URL:** `https://github.com/Kasempiternal/tokgrep`
 - **Concept DOI (all versions):** `10.5281/zenodo.24691484` (`https://doi.org/10.5281/zenodo.24691484`)
-- **Version 1.1.0 DOI:** `10.5281/zenodo.24691485` (`https://doi.org/10.5281/zenodo.24691485`)
+- **Version 1.5.0 DOI (latest):** `10.5281/zenodo.25086240` (`https://doi.org/10.5281/zenodo.25086240`)
+- **Version 1.1.0 DOI (archived):** `10.5281/zenodo.24691485` (`https://doi.org/10.5281/zenodo.24691485`)
 - **arXiv v2 Replacement Comment (once v1 is announced):**
   `v2 (tokgrep v1.5.0): add repo-relative public 4-language recall/ablation/tiktoken calibration (ripgrep, gh-cli, fastapi, vite; N=2,615 rg-visible symbols, N=968 clipped vs rg and skilled rg -m 3 under strict 4,800 B hard-cap parity), public W1-W7 with skilled rg/git-grep baselines, and 156 controlled trajectories (108 SWE-bench_Verified across Sonnet 5.5 & Opus 5.5 + 48 4-arm public OSS audits including post-hoc 4K server-side MCP budget capping) isolating the MCP Schema Tax, live caller-accuracy drop, and budget-knob inflation. Code and JSON data at https://github.com/Kasempiternal/tokgrep`
 - **Abstract (1,825 characters, under arXiv's 1,920-character limit):**
