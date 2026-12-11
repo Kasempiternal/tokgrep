@@ -181,7 +181,7 @@ func TestMCPScopeSlicesAndLeanSchemaBudget(t *testing.T) {
 
 	txt, isErr := callTool("tokgrep_scope", map[string]any{
 		"path":   ".",
-		"slices": []any{"server.go:40-44", "server.go:189"},
+		"slices": []any{"server.go:42-46", "server.go:198"},
 	})
 	if isErr || !strings.Contains(txt, "func ServeStdio") || !strings.Contains(txt, "positiveIntArg") {
 		t.Fatalf("expected tokgrep_scope slices to return ServeStdio and positiveIntArg, got isErr=%v txt=%q", isErr, txt)
@@ -241,8 +241,8 @@ func TestMCPRuntimeAliasesAndFailClosedConflicts(t *testing.T) {
 		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "scope": ".", "limit": float64(1)}, "ServeStdio"},
 		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "depth": float64(1)}, "ServeStdio"},
 		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio", "toolSchemas"}, "cwd": ".", "budget": float64(1200)}, "ServeStdio"},
-		{"tokgrep_scope", map[string]any{"file": "server.go", "line": float64(40)}, "func ServeStdio"},
-		{"tokgrep_scope", map[string]any{"path": ".", "file": "server.go", "line": float64(40)}, "func ServeStdio"},
+		{"tokgrep_scope", map[string]any{"file": "server.go", "line": float64(43)}, "func ServeStdio"},
+		{"tokgrep_scope", map[string]any{"path": ".", "file": "server.go", "line": float64(43)}, "func ServeStdio"},
 		{"tokgrep_scope", map[string]any{"file": "server.go", "pattern": "ServeStdio"}, "func ServeStdio"},
 		{"tokgrep_map", map[string]any{"cwd": ".", "depth": float64(1), "budget": float64(1000)}, "server.go"},
 		{"tokgrep_mac", map[string]any{"in_dir": ".", "name": "server", "max_results": float64(5), "budget": float64(800)}, "server.go"},
@@ -287,5 +287,32 @@ func TestMCPRuntimeAliasesAndFailClosedConflicts(t *testing.T) {
 	}
 	if txt, isErr := callTool("tokgrep_map", map[string]any{"path": depthTmp, "depth": float64(1)}); isErr || !strings.Contains(txt, "root.go") || strings.Contains(txt, "deep.go") {
 		t.Fatalf("tokgrep_map depth=1 failed: isErr=%v txt=%q", isErr, txt)
+	}
+}
+
+func TestMCPMaxBudgetCeiling(t *testing.T) {
+	t.Setenv("TOKGREP_NO_TELEMETRY", "1")
+	t.Setenv("TOKGREP_MCP_MAX_BUDGET", "400")
+	got, err := clampMCPBudget(12000)
+	if err != nil || got != 400 {
+		t.Fatalf("expected 400, got %d err=%v", got, err)
+	}
+	if gotSmall, err := clampMCPBudget(250); err != nil || gotSmall != 250 {
+		t.Fatalf("expected 250, got %d err=%v", gotSmall, err)
+	}
+	if txt, isErr := callTool("tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "budget_tokens": float64(12000)}); isErr || !strings.Contains(txt, "ServeStdio") {
+		t.Fatalf("expected capped tokgrep_search to succeed, got isErr=%v txt=%q", isErr, txt)
+	}
+	for _, bad := range []string{"invalid", "0", "-1"} {
+		t.Setenv("TOKGREP_MCP_MAX_BUDGET", bad)
+		if _, err := clampMCPBudget(1200); err == nil {
+			t.Fatalf("expected clampMCPBudget fail-closed error for %q", bad)
+		}
+		if err := ServeStdio(); err == nil {
+			t.Fatalf("expected ServeStdio fail-closed startup error for %q", bad)
+		}
+		if _, isErr := callTool("tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": "."}); !isErr {
+			t.Fatalf("expected callTool fail-closed error for %q", bad)
+		}
 	}
 }

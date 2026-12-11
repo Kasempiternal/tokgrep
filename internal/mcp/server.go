@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +40,9 @@ type rpcError struct {
 }
 
 func ServeStdio() error {
+	if _, err := clampMCPBudget(0); err != nil {
+		return err
+	}
 	r := bufio.NewReaderSize(os.Stdin, 1024*1024)
 	w := bufio.NewWriter(os.Stdout)
 
@@ -384,6 +388,10 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			if err != nil {
 				return "error: " + err.Error(), true
 			}
+			budgetTok, err = clampMCPBudget(budgetTok)
+			if err != nil {
+				return "error: " + err.Error(), true
+			}
 			maxLineLen, err := positiveIntArg(args, "max_line_len", 180)
 			if err != nil {
 				return "error: " + err.Error(), true
@@ -472,6 +480,10 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
+		budgetTok, err = clampMCPBudget(budgetTok)
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
 		maxLineLen, err := positiveIntArg(args, "max_line_len", 180)
 		if err != nil {
 			return "error: " + err.Error(), true
@@ -553,6 +565,10 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
+		budgetTok, err = clampMCPBudget(budgetTok)
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
 		t0 := time.Now()
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -586,6 +602,10 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			return "error: " + err.Error(), true
 		}
 		budgetTok, err := positiveIntArgAny(args, 1400, "budget_tokens", "budget")
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
+		budgetTok, err = clampMCPBudget(budgetTok)
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -632,6 +652,10 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			return "error: " + err.Error(), true
 		}
 		budgetTok, err := positiveIntArgAny(args, 1000, "budget_tokens", "budget")
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
+		budgetTok, err = clampMCPBudget(budgetTok)
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -818,4 +842,19 @@ func toolSchemas() []map[string]any {
 			},
 		},
 	}
+}
+
+func clampMCPBudget(budgetTok int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv("TOKGREP_MCP_MAX_BUDGET"))
+	if raw == "" {
+		return budgetTok, nil
+	}
+	capTok, err := strconv.Atoi(raw)
+	if err != nil || capTok <= 0 {
+		return 0, fmt.Errorf("invalid TOKGREP_MCP_MAX_BUDGET %q (must be a positive integer)", raw)
+	}
+	if budgetTok > capTok {
+		return capTok, nil
+	}
+	return budgetTok, nil
 }

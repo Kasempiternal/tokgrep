@@ -85,7 +85,7 @@ func TestExtractTopSymbolNamesAndQuickDefParity(t *testing.T) {
 	}
 }
 
-func BenchmarkExtractTopSymbolNamesTS(b *testing.B) {
+func buildBenchTSSample() []byte {
 	var sb strings.Builder
 	for i := 0; i < 80; i++ {
 		sb.WriteString("  const val = computeSomething(alpha, beta, gamma);\n")
@@ -94,12 +94,28 @@ func BenchmarkExtractTopSymbolNamesTS(b *testing.B) {
 	sb.WriteString("export interface ServiceConfig { host: string; }\n")
 	sb.WriteString("export class DataRouter {\n  handleRequest(req: Req): Resp {\n    return run(req);\n  }\n}\n")
 	sb.WriteString("export const dispatch = async (x: number) => run(x);\n")
-	data := []byte(sb.String())
+	return []byte(sb.String())
+}
+
+func BenchmarkExtractTopSymbolNamesTS(b *testing.B) {
+	data := buildBenchTSSample()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		top, _ := ExtractTopSymbolNames("src/router.ts", data, 6)
 		if len(top) < 4 {
 			b.Fatalf("expected >=4 symbols, got %v", top)
+		}
+	}
+}
+
+func BenchmarkExtractSymbolsSplitTS(b *testing.B) {
+	data := buildBenchTSSample()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		lines := strings.Split(string(data), "\n")
+		syms := ExtractSymbols("src/router.ts", lines)
+		if len(syms) < 4 {
+			b.Fatalf("expected >=4 symbols, got %v", syms)
 		}
 	}
 }
