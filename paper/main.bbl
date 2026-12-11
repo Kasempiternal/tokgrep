@@ -7,8 +7,13 @@
 
 \bibitem{anthropic2026codemode}
 {Anthropic}.
-\newblock Run tool calls from code with code mode.
+\newblock Programmatic tool execution and code mode documentation.
 \newblock \url{https://code.claude.com/docs/en/code-mode}, 2026.
+
+\bibitem{astgrep}
+{ast-grep Contributors}.
+\newblock ast-grep: Structural search and replace tool for code.
+\newblock \url{https://ast-grep.github.io}, 2024.
 
 \bibitem{chen2026codegrep}
 Wuya Chen, Yihao Yang, Yang Cao, and Yue Lin.
@@ -48,8 +53,24 @@ Carlos~E. Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir
 Nelson~F. Liu, Kevin Lin, John Hewitt, Ashwin Paranjape, Michele Bevilacqua,
   Fabio Petroni, and Percy Liang.
 \newblock Lost in the middle: How language models use long contexts.
-\newblock In {\em Transactions of the Association for Computational Linguistics
-  (TACL)}, 2024.
+\newblock {\em Transactions of the Association for Computational Linguistics
+  (TACL)}, 12:157--173, 2024.
+
+\bibitem{mgrep2025}
+{Mixedbread}.
+\newblock mgrep: Semantic grep for codebases.
+\newblock \url{https://github.com/mixedbread-ai/mgrep}, 2025.
+
+\bibitem{openai2024swebenchverified}
+{OpenAI}.
+\newblock Introducing {SWE-bench} verified.
+\newblock \url{https://openai.com/index/introducing-swe-bench-verified/}, 2024.
+
+\bibitem{serena2025}
+{Oraios}.
+\newblock Serena: Semantic code retrieval and editing toolkit for coding
+  agents.
+\newblock \url{https://github.com/oraios/serena}, 2025.
 
 \bibitem{ouyang2025repograph}
 Siru Ouyang, Wenhao Yu, Kaixin Ma, Zilin Xiao, Zhihan Zhang, Mengzhao Jia,
@@ -64,6 +85,11 @@ Joshua Segaran.
 \newblock Scaling agent capabilities with code mode.
 \newblock \url{https://indent.com/blog/code-mode}, 2026.
 
+\bibitem{ctags}
+{Universal Ctags Contributors}.
+\newblock Universal ctags: A maintained ctags implementation.
+\newblock \url{https://ctags.io}, 2024.
+
 \bibitem{varda2025codemode}
 Kenton Varda and Sunil Pai.
 \newblock Code mode: The better way to use {MCP}.
@@ -74,7 +100,8 @@ Baoyi Wang, Xingliang Wang, Guochang Li, Chen Zhi, Junxiao Han, Xinkui Zhao,
   Nan Wang, Shuiguang Deng, and Jianwei Yin.
 \newblock Better call grep: Evaluating and improving grep-like lexical
   retrieval for repository-level code completion.
-\newblock {\em arXiv preprint arXiv:2601.23254}, 2026.
+\newblock In {\em Proceedings of the ACM SIGSOFT International Symposium on
+  Software Testing and Analysis (ISSTA), arXiv:2601.23254}, 2026.
 
 \bibitem{wu1992agrep}
 Sun Wu and Udi Manber.

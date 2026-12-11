@@ -1,70 +1,48 @@
 # Individual Author Submission Guide (Zenodo, IEEE TechRxiv & arXiv)
 
-Everything needed to publish as an independent individual author (`Izotz Cristobal Mota`) is pre-built in this folder:
+Everything needed to publish as an independent individual author (`Izotz Cristobal Mota`) is pre-built in this folder (`v1.5.0`):
 - **Camera-ready PDF:** `paper/tokgrep-preprint.pdf`
-- **arXiv LaTeX upload archive:** `paper/arxiv-submission.tar.gz` (contains `main.tex`, `main.bbl`, `references.bib`)
+- **arXiv LaTeX upload archive:** `paper/arxiv-submission.tar.gz` (contains exact 3 members: `main.tex`, `main.bbl`, `references.bib`)
 
 ---
 
-## Step 0: Create a Free ORCID iD (1 minute, used by all three platforms)
+## Step 0: Author Identity (ORCID)
 1. ORCID iD: `https://orcid.org/0009-0002-6136-138X` (`izotz.c.m@hotmail.com`).
 2. Linked GitHub profile (`https://github.com/Kasempiternal`) under **Websites & social links**.
 
 ---
 
-## Copy-Paste Metadata (Same Across Zenodo, TechRxiv & arXiv)
+## Copy-Paste Metadata (arXiv Abstract Strictly < 1,920 Chars)
 
 - **Title:**
   `tokgrep: Token-Budgeted, Scope-Aware Search as an Agent-Computer Interface for Coding Agents`
 - **Author:** `Izotz Cristobal Mota` (ORCID: `0009-0002-6136-138X`, Affiliation: `Independent Researcher`)
-- **Primary Category / Subject:** `Computer Science — Software Engineering (cs.SE)`
-- **Secondary / Cross-list:** `Computer Science — Artificial Intelligence (cs.AI)`
+- **Version:** `1.5.0`
+- **Primary Category / Subject:** `Computer Science - Software Engineering (cs.SE)`
+- **Secondary / Cross-list:** `Computer Science - Artificial Intelligence (cs.AI)`
+- **ACM-class:** `D.2.3; H.3.3; I.2.m`
 - **Keywords:** `coding agents, Agent-Computer Interface, code search, token budgeting, Model Context Protocol, LLM efficiency`
-- **License:** `CC BY 4.0` (standard for preprints) or `arXiv.org perpetual, non-exclusive license`
+- **License:** `CC BY 4.0`
 - **Code URL:** `https://github.com/Kasempiternal/tokgrep`
-- **DOI:** `10.5281/zenodo.24691485` (`https://doi.org/10.5281/zenodo.24691485`)
-- **Abstract:**
-  > Code search is the most frequent action performed by autonomous coding agents, yet agents overwhelmingly rely on 50-year-old POSIX utilities (grep, find) or human-oriented matchers (ripgrep) designed for interactive terminal scrolling rather than bounded autoregressive context windows. In an empirical audit of 3,295 real production coding-agent sessions spanning Claude Code, Codex, and Gemini-based harnesses (315,624 tool calls, 705.6 MB / ~176.4M tokens of tool output), search accounts for 38.1% of all tool invocations and 34.9% of output volume (~61.5M tokens). Unbudgeted searches exhibit four systematic Agent-Computer Interface (ACI) pathologies: 20.0%–24.6% hit hard harness truncation ceilings, 87.9% of cross-harness shell searches require ad-hoc manual truncation pipes, 89.1% of zero-hit queries trigger immediate retry turns due to dialect or casing mismatches, and emitted search tokens are re-read across an empirical mean of 38.5 remaining turns per context epoch. We present tokgrep, a zero-dependency (CGO_ENABLED=0 Go), zero-index search CLI and persistent stdio Model Context Protocol (MCP) server engineered for coding agents. Across a 53-query historical replay, tokgrep cuts emitted output by 98.1% (52.0x smaller) with 0% truncation and recovers 16/53 broken BSD grep queries. In controlled cross-repository benchmarks, tokgrep MCP runs 4.6x–55.9x faster than grep --exclude-dir and 3.5x faster than 5-query rg batches while compressing large-file outlines by 98.5%. In live multi-agent code-review deployment, tokgrep reduces uncached fresh input tokens by 48.4%, total context tokens by 24.0%, agent steps by 37.6%, and truncation events by 84.9%.
+- **Concept DOI (all versions):** `10.5281/zenodo.24691484` (`https://doi.org/10.5281/zenodo.24691484`)
+- **Version 1.1.0 DOI:** `10.5281/zenodo.24691485` (`https://doi.org/10.5281/zenodo.24691485`)
+- **arXiv v2 Replacement Comment (once v1 is announced):**
+  `v2 (tokgrep v1.5.0): add repo-relative public 4-language recall/ablation/tiktoken calibration (ripgrep, gh-cli, fastapi, vite; N=2,615 rg-visible symbols, N=968 clipped vs rg and skilled rg -m 3 under strict 4,800 B hard-cap parity), public W1-W7 with skilled rg/git-grep baselines, and 156 controlled trajectories (108 SWE-bench_Verified across Sonnet 5.5 & Opus 5.5 + 48 4-arm public OSS audits including post-hoc 4K server-side MCP budget capping) isolating the MCP Schema Tax, live caller-accuracy drop, and budget-knob inflation. Code and JSON data at https://github.com/Kasempiternal/tokgrep`
+- **Abstract (1,825 characters, under arXiv's 1,920-character limit):**
+  > Coding agents spend a large share of tool calls on repository search, yet POSIX grep, find, and ripgrep (rg) emit unranked, unbounded stdout. Across 3,295 workstation sessions (D1: 315,624 calls, 705.6 MB), search represented 38.1% of calls, 34.9% of volume, and 87.9% manual piping; in a 186-session audit (D2), 20.1% of shell searches exceeded the 45 KiB cap. We present tokgrep (v1.5.0), a zero-dependency Go CLI and stdio MCP server with definition-first salience ranking, soft token budgets, enclosing scopes (-s), batched line-numbered slices (slice), server-side MCP budget caps, and zero-hit fallbacks. Across four pinned public repositories (ripgrep/Rust, gh-cli/Go, fastapi/Python, vite/TypeScript; 2,615 rg-visible symbols >=10 hits, 968 clipped >4,800 B with repo-relative paths), tokgrep lifts clipped definition recall from 45.1% (rg) and 48.1% (skilled rg -m 3) to 91.2%, identical under a strict 4,800 B hard cap (McNemar p=1.4e-106) at equal mean proxy cl100k_base tokens (1,271 vs. 1,276), while cutting BPE tokens 19.2%-92.3% on skilled scope/batch (W3-W4) and 90.4%-95.9% on repo maps (W7). Across 156 controlled trajectories with identical built-in tools and non-LLM oracles (108 SWE-bench_Verified runs on Sonnet/Opus 5.5 + 48 4-arm public OSS audits), post-hoc zero-schema CLI showed no significant resolve difference (91.7% vs. 94.4%, n=36, p=1.0) and lowered output tokens 13.2% (nominal task-clustered p=0.039) at cost parity (+0.2%). Eager 6-tool MCP adds +1.8K tok/turn schema overhead, lowered OSS caller accuracy in 4/4 repos (-5.6%, uncorrected replicate p=0.014), and saw budget_tokens>=6K inflation in 17/24 runs; zero-schema CLI beat uncapped MCP in 4/4 repos (-27.2% ctx, p=0.021; -17.4% cost, p=0.016). Over 3,676 production calls, 0 outputs exceeded 45 KiB (66.8% net capped compression).
 
 ---
 
-## Option A: Zenodo (Fastest — Instant Permanent DOI in 2 Minutes, Zero Gatekeeping)
-1. Go to `https://zenodo.org` and click **Log in with GitHub** (or ORCID).
-2. Click **+ New upload** → drag & drop `paper/tokgrep-preprint.pdf`.
-3. Resource type: **Publication → Preprint**.
-4. Paste the Title, Author (`Cristobal Mota, Izotz`), Abstract, and Keywords above; add `https://github.com/Kasempiternal/tokgrep` under **Related works** (`isSupplementedBy`, Software).
-5. Click **Publish** → immediately mints a permanent `10.5281/zenodo.xxxxxxx` DOI indexed by Google Scholar (and never blocks submitting to arXiv or a conference later).
+## Publishing a New Version on Zenodo (`v1.5.0`)
+1. Log in at `https://zenodo.org/records/24691485`.
+2. Click **New version** in the right-hand **Versions** panel.
+3. Delete the old `tokgrep-preprint.pdf` from the draft and upload the new `paper/tokgrep-preprint.pdf`.
+4. Update **Version** to `1.5.0`, **Publication date** to today, and paste the updated Abstract above.
+5. Click **Publish**: Zenodo archives `1.1.0` (`24691485`), mints a new version DOI for `1.5.0`, and automatically points the Concept DOI (`10.5281/zenodo.24691484`) to `v1.5.0`.
 
 ---
 
-## Option B: IEEE TechRxiv (CS/SE Preprint, Official DOI, Zero Endorsement Needed)
-1. Go to `https://www.techrxiv.org` and sign in via your ORCID iD.
-2. Click **Submit** → choose **Computer Science / Software Engineering**.
-3. Upload `paper/tokgrep-preprint.pdf`, paste the metadata above, and submit (typically live with a CrossRef DOI in 2–5 days).
-
----
-
-## Option C: arXiv (`cs.SE` + `cs.AI` — Highest Academic Visibility)
-1. Make your GitHub repository public first so any endorser can verify the open-source code.
-2. Go to `https://arxiv.org/submit`, create an account linked to your ORCID iD, and select **Computer Science → Software Engineering (`cs.SE`)** (cross-list `cs.AI`).
-3. Upload `paper/arxiv-submission.tar.gz` (already includes `main.tex`, compiled `main.bbl`, and `references.bib` for AutoTeX).
-4. Because first-time independent accounts require a 1-click endorsement in `cs.SE`, arXiv will show an endorsement URL (`https://arxiv.org/auth/endorse?x=...`).
-5. Send this short email to a colleague/professor with recent `cs.*` arXiv papers (or 2–3 recent `cs.SE` authors working on coding agents):
-
-```text
-Subject: arXiv cs.SE endorsement request — empirical study & open-source tool for coding-agent search
-
-Hi [Name],
-
-I am an independent software engineer submitting a concise empirical and systems paper to arXiv cs.SE (cross-listed cs.AI) studying search-tool failure modes across 3,295 real coding-agent sessions (315,624 tool calls) and releasing a zero-dependency Go CLI/MCP search engine that cuts uncached code-review input tokens by 48%.
-
-Because I am submitting as an independent author, arXiv requires a one-time cs.SE endorsement. If you have a moment to skim the PDF and open-source repo, I would greatly appreciate your endorsement:
-
-- Preprint PDF (Zenodo DOI): https://doi.org/10.5281/zenodo.24691485
-- Open-source repo (MIT): https://github.com/Kasempiternal/tokgrep
-- arXiv endorsement link: [paste https://arxiv.org/auth/endorse?x=... here]
-
-Thank you for your time,
-Izotz Cristobal Mota
-ORCID: https://orcid.org/0009-0002-6136-138X
-```
+## Updating arXiv (`v2` After `v1` Announcement)
+1. Wait until pending moderation on `submit/8457130` completes and assigns the permanent `arXiv:2612.xxxxx` ID (replacing while `on hold` resets the moderation queue).
+2. From `https://arxiv.org/user/`, click **Replace** on the announced paper.
+3. Upload `paper/arxiv-submission.tar.gz`, paste the updated Abstract and **arXiv v2 Replacement Comment** above, verify both **View PDF** and **View HTML**, and submit.

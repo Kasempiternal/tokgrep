@@ -3,7 +3,7 @@
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{lmodern}
-\usepackage[margin=0.59in,columnsep=0.22in]{geometry}
+\usepackage[margin=0.58in,columnsep=0.22in]{geometry}
 \usepackage{microtype}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
@@ -14,7 +14,7 @@
 \usepackage{tikz}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.18}
-\usepackage[hidelinks]{hyperref}
+\usepackage[colorlinks=true,linkcolor=emeraldDark,citecolor=tealAccent,urlcolor=emeraldDark]{hyperref}
 
 \definecolor{emeraldDark}{HTML}{047857}
 \definecolor{emeraldMain}{HTML}{10B981}
@@ -23,20 +23,15 @@
 \definecolor{slateMid}{HTML}{64748B}
 \definecolor{amberWarn}{HTML}{D97706}
 
-\hypersetup{
-  colorlinks=true,
-  linkcolor=emeraldDark,
-  citecolor=tealAccent,
-  urlcolor=emeraldDark
-}
-
 \newcommand{\toolname}{\texttt{tokgrep}}
 \newcommand{\cmark}{\textcolor{emeraldDark}{\textbf{\checkmark}}}
 \newcommand{\xmark}{\textcolor{slateMid}{--}}
 
+\raggedbottom
 \setlength{\parskip}{1.4pt}
-\emergencystretch=1.5em
+\emergencystretch=2em
 \setlist[itemize]{leftmargin=1.1em,itemsep=1pt,topsep=2pt}
+\setlist[enumerate]{leftmargin=1.2em,itemsep=1pt,topsep=2pt}
 
 \title{\textbf{\toolname: Token-Budgeted, Scope-Aware Search as an\\Agent-Computer Interface for Coding Agents}}
 
@@ -44,331 +39,501 @@
   Izotz Cristobal Mota\\
   Independent Researcher\\
   \texttt{izotz.c.m@hotmail.com} \textbar{} \href{https://orcid.org/0009-0002-6136-138X}{ORCID: 0009-0002-6136-138X}\\
-  \url{https://github.com/Kasempiternal/tokgrep} \textbar{} \href{https://doi.org/10.5281/zenodo.24691485}{DOI: 10.5281/zenodo.24691485}
+  \url{https://github.com/Kasempiternal/tokgrep} \textbar{} \href{https://doi.org/10.5281/zenodo.24691484}{DOI: 10.5281/zenodo.24691484}
 }
 
-\date{December 2026}
+\date{December 2026 \textbar{} Release \texttt{v1.5.0}}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Code search is the most frequent action performed by autonomous coding agents, yet agents overwhelmingly rely on 50-year-old POSIX utilities (\texttt{grep}, \texttt{find}) or human-oriented matchers (\texttt{ripgrep}) designed for interactive terminal scrolling rather than bounded autoregressive context windows. In an empirical audit of \textbf{3,295 real production coding-agent sessions} spanning Claude Code, Codex, and Gemini-based harnesses (\textbf{315,624 tool calls}, 705.6\,MB / $\approx$176.4M tokens of tool output), search accounts for \textbf{38.1\%} of all tool invocations and \textbf{34.9\%} of output volume ($\approx$61.5M tokens). Unbudgeted searches exhibit four systematic Agent-Computer Interface (ACI) pathologies: \textbf{20.0\%--24.6\%} hit hard harness truncation ceilings, \textbf{87.9\%} of cross-harness shell searches require ad-hoc manual truncation pipes, \textbf{89.1\%} of zero-hit queries trigger immediate retry turns due to dialect or casing mismatches, and emitted search tokens are re-read across an empirical mean of \textbf{38.5 remaining turns} per context epoch.
-
-We present \textbf{\toolname}, a zero-dependency (\texttt{CGO\_ENABLED=0} Go), zero-index search CLI and persistent stdio Model Context Protocol (MCP) server engineered for coding agents. \toolname\ combines: (i)~definition-first salience packing under hard deterministic token budgets, (ii)~zero-CGO structural outlining and complete enclosing scope retrieval (\texttt{-s}) in one turn, (iii)~POSIX BRE/PCRE dialect normalization with automatic \texttt{camelCase}/\texttt{snake\_case} fallback recovery, and (iv)~fail-closed workspace traversal guards. Across a 53-query historical replay, \toolname\ cuts emitted output by \textbf{98.1\%} (52.0$\times$ smaller) with \textbf{0\%} truncation and recovers \textbf{16/53} broken BSD \texttt{grep} queries. In controlled cross-repository benchmarks, \toolname\ MCP runs \textbf{4.6$\times$--55.9$\times$} faster than \texttt{grep --exclude-dir} and \textbf{3.5$\times$} faster than 5-query \texttt{rg} batches while compressing large-file outlines by \textbf{98.5\%}. In live multi-agent code-review deployment ($n{=}4$ \toolname\ vs.\ $n{=}3$ baseline \texttt{rg}/bash subagents), \toolname\ reduces uncached fresh input tokens by \textbf{48.4\%}, total context tokens by \textbf{24.0\%}, agent steps by \textbf{37.6\%}, and truncation events by \textbf{84.9\%}.
+Coding agents spend a large share of tool calls on repository search, yet POSIX \texttt{grep}, \texttt{find}, and \texttt{ripgrep} (\texttt{rg}) emit unranked, unbounded stdout. Across 3,295 workstation sessions ($\mathcal{D}_1$: 315,624 calls, 705.6\,MB), search represented 38.1\% of calls, 34.9\% of volume, and 87.9\% manual piping; in a 186-session audit ($\mathcal{D}_2$), 20.1\% of shell searches exceeded the 45\,KiB cap. We present \toolname\ (\texttt{v1.5.0}), a zero-dependency Go CLI and stdio MCP server with definition-first salience ranking, soft token budgets, enclosing scopes (\texttt{-s}), batched line-numbered slices (\texttt{slice}), server-side MCP budget caps, and zero-hit fallbacks. Across four pinned public repositories (\texttt{ripgrep}/Rust, \texttt{gh-cli}/Go, \texttt{fastapi}/Python, \texttt{vite}/TypeScript; 2,615 \texttt{rg}-visible symbols $\ge$10 hits, 968 clipped $>$4,800\,B with repo-relative paths), \toolname\ lifts clipped definition recall from 45.1\% (\texttt{rg}) and 48.1\% (skilled \texttt{rg -m 3}) to 91.2\%---identical under a strict 4,800\,B hard cap (McNemar $p{=}1.4{\times}10^{-106}$) at equal mean proxy \texttt{cl100k\_base} tokens (1,271 vs.\ 1,276)---while cutting BPE tokens 19.2\%--92.3\% on skilled scope/batch (\texttt{W3--W4}) and 90.4\%--95.9\% on repo maps (\texttt{W7}). Across 156 controlled trajectories with identical built-in tools and non-LLM oracles (108 \texttt{SWE-bench\_Verified} runs on Sonnet/Opus~5.5 + 48 4-arm public OSS audits), post-hoc zero-schema CLI showed no significant resolve difference (91.7\% vs.\ 94.4\%, $n{=}36$, $p{=}1.0$) and lowered output tokens 13.2\% (nominal task-clustered $p{=}0.039$) at cost parity ($+0.2\%$). Eager 6-tool MCP adds $+1.8$K tok/turn schema overhead, lowered OSS caller accuracy in 4/4 repos ($-5.6\%$, uncorrected replicate $p{=}0.014$), and saw \texttt{budget\_tokens}$\ge$6K inflation in 17/24 runs; zero-schema CLI beat uncapped MCP in 4/4 repos ($-27.2\%$ ctx, $p{=}0.021$; $-17.4\%$ cost, $p{=}0.016$). Over 3,676 production calls, 0 outputs exceeded 45\,KiB (66.8\% net capped compression).
 \end{abstract}
 
 \section{Introduction}
-Autonomous software engineering agents execute iterative \emph{search--read--edit--verify} loops~\cite{yao2023react,yang2024sweagent}. Recent trajectory studies show that repository exploration and cost-inefficient retrieval dominate agent budgets, appearing in 79\%--98\% of coding tasks~\cite{hu2026cost} and driving upwards of 23 rounds and 631K tokens per SWE-bench Verified issue~\cite{chen2026codegrep,jimenez2024swebench}. Despite rapid progress in learned retrieval agents~\cite{chen2026codegrep}, LSP-backed IDEs, and embedding indexers, most production coding sessions still default to unbudgeted POSIX \texttt{grep}, \texttt{find}, or \texttt{ripgrep} (\texttt{rg})~\cite{gallant2016ripgrep}.
+Autonomous software engineering agents execute iterative \emph{search--read--edit--verify} loops~\cite{yao2023react,yang2024sweagent}. Recent trajectory analyses show that cost-inefficient behaviors---including redundant repository retrieval---appear in 79\%--98\% of coding tasks and account for up to 22.75\% of task cost~\cite{hu2026cost}, while a 30B OpenHands baseline averages 23 rounds and 631K tokens per resolved SWE-bench Verified issue~\cite{chen2026codegrep,jimenez2024swebench,openai2024swebenchverified}. Despite advances in learned retrieval agents~\cite{chen2026codegrep}, LSP toolkits~\cite{serena2025}, and embedding indexers~\cite{mgrep2025}, most day-to-day sessions still default to POSIX \texttt{grep}, \texttt{find}, or \texttt{ripgrep} (\texttt{rg})~\cite{gallant2016ripgrep}.
 
-As Yang et al.~\cite{yang2024sweagent} established with Agent-Computer Interfaces (ACIs), tools built for humans fail autoregressive models in predictable ways. A human scanning terminal output can visually skip 2,000 matches in \texttt{node\_modules}, press \texttt{Ctrl+C}, re-run with \texttt{-E}, and jump to line 544 in an editor. An LLM agent cannot:
-\begin{enumerate}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
-  \item Every raw stdout byte consumes prompt tokens until the harness imposes a hard truncation cap (e.g., 10\,KB--46\,KB), silently blinding matches in the tail of the output.
-  \item Line-oriented hits lack syntactic closure, forcing follow-up \texttt{read\_file} turns that re-process the entire accumulated conversation prefix.
-  \item Models frequently emit GNU/PCRE syntax (\texttt{|}, \texttt{-P}, \texttt{\textbackslash s}) against macOS BSD \texttt{grep}, triggering silent zero-hit retries.
+As Yang et al.~\cite{yang2024sweagent} established with Agent-Computer Interfaces (ACIs), interactive terminal utilities fail autoregressive models in predictable ways:
+\begin{enumerate}
+  \item Raw stdout consumes context until harnesses impose hard truncation caps (e.g., 10--45\,KiB), silently discarding lexicographically later matches and repeating full paths on every line.
+  \item Single-line hits lack syntactic scope and range bounds, triggering follow-up full-file reads or unnumbered \texttt{sed -n} slices that risk line-number drift while re-processing the full conversation prefix.
+  \item Models emit GNU/PCRE syntax (\texttt{|}, \texttt{-P}, \texttt{\textbackslash s}) against macOS BSD \texttt{grep} or mismatch identifier casing, causing empty-result retry turns.
 \end{enumerate}
 
-Unlike companion-model retrievers~\cite{chen2026codegrep}, LSP daemons, or vector watchers that require background indexes or GPU hosting, \toolname\ targets the \textbf{zero-index, drop-in CLI/MCP layer}: a single static binary accepting standard \texttt{grep}/\texttt{rg} flags on cold repositories in under 20\,ms. Our contributions are:
+Unlike learned companion models~\cite{chen2026codegrep}, stateful LSP servers~\cite{serena2025}, or embedding watchers~\cite{mgrep2025}, \toolname\ targets the \textbf{zero-index CLI and stdio MCP boundary}: a single static \texttt{CGO\_ENABLED=0} Go binary runnable immediately on any repository. Equally important, credible systems research must report \emph{both where tool-boundary search succeeds and where end-to-end agent execution erodes or reverses static gains}. Our contributions are:
 \begin{itemize}
-  \item \textbf{Large-Scale Empirical Audit (Section~\ref{sec:study}):} Forensic analysis of 315,624 tool calls across 3,295 cross-harness sessions plus 11,121 turns (2.665B context tokens) in 197 token-accounted traces, formalizing the \emph{Multi-Turn Context Compounding Law}.
-  \item \textbf{Zero-Index ACI Search Engine (Section~\ref{sec:arch}):} Design of \toolname, unifying salience-ranked token packing, zero-CGO enclosing scope extraction, dialect/casing recovery, and fail-closed MCP serving.
-  \item \textbf{Multi-Level Evaluation (Section~\ref{sec:eval}):} Empirical validation spanning a 53-query live replay, controlled 7-workload benchmarks against \texttt{grep}/\texttt{find}/\texttt{rg}, and live multi-agent code-review A/B deployment.
+  \item \textbf{Empirical Pathology Audit \& Cached Break-Even Model (Section~\ref{sec:study}):} Analysis of 315,624 tool calls across 3,295 sessions plus token-accounted traces, paired with prompt-cached token and 40:1 billed-cost break-even expressions separating context inflation from actual dollar cost.
+  \item \textbf{Zero-Index ACI Engine (Section~\ref{sec:arch}):} Architecture of \toolname\ \texttt{v1.5.0}, combining definition-first salience packing with \texttt{Lstart-Lend$\star$} spans, 1-turn enclosing scopes and batched multi-slice reading, 3-syscall Unix I/O, AST DNF prefiltering, iterative top-$K$ enrichment, and fail-closed MCP schemas with server-side budget ceilings (\texttt{TOKGREP\_MCP\_MAX\_BUDGET}).
+  \item \textbf{Public Multi-Language Retrieval, Ablation, Proxy BPE Calibration \& Skilled Microbenchmarks (Section~\ref{sec:retrieval}):} Reproducible repo-relative evaluation across pinned commits of \texttt{ripgrep} (Rust), \texttt{gh-cli} (Go), \texttt{fastapi} (Python), and \texttt{vite} (TypeScript) comparing naive \texttt{rg}, skilled \texttt{rg -m 3}, and \toolname\ on exact \texttt{rg}-visible definitions ($N=968$ clipped, verified under identical 4,800\,B hard caps), an 8-variant Eq.~\ref{eq:score} component ablation, OpenAI \texttt{tiktoken} proxy BPE calibration, and public \texttt{W1--W7} timings with IQRs and skilled baselines.
+  \item \textbf{156-Trajectory Multi-Arm Agent Evaluation \& Failure Forensics (Section~\ref{sec:agents}):} Controlled evaluations with identical built-in tools, zero Control leaks, published tool-call traces, and automated non-LLM oracles across 108 \texttt{SWE-bench\_Verified} trajectories (two frontier models) and 48 4-arm public OSS audits (including a live 4K-capped MCP intervention), plus 3,676 production calls. These experiments expose the \emph{MCP Schema Tax}, \emph{Live Caller-Recall Drop}, and \emph{Budget-Knob Self-Sabotage}.
 \end{itemize}
 
-\section{Empirical Study of Agent Search in the Wild}
+\section{Empirical Study and Cost Model}
 \label{sec:study}
 
-\subsection{Dataset Scope}
-We analyzed two production corpora collected from real software engineering workflows:
+\subsection{Workstation Corpus and Search Pathologies}
+We analyzed production logs from one developer workstation spanning Claude Code, Codex CLI, and Gemini-based IDE/CLI harnesses:
 \begin{itemize}
-  \item \textbf{Cross-Harness Telemetry Corpus ($\mathcal{D}_1$):} \textbf{3,295 sessions} across Claude Code, Codex CLI, and Gemini-based IDE/CLI agents totaling \textbf{315,624 tool calls} and \textbf{705.6\,MB} ($\approx$176.4M tokens) of captured tool output.
-  \item \textbf{Token-Accounting Trace ($\mathcal{D}_2$):} \textbf{197 consecutive sessions} over 6.31 days (\textbf{11,121 planner turns}) recording exact provider-billed \texttt{input\_tokens} (213.47M) and \texttt{cache\_read\_tokens} (2.451B)---totaling \textbf{2.665B input context tokens} (plus 15.11M \texttt{output\_tokens}), including \textbf{1,148} local shell searches (\textbf{1,094} raw POSIX \texttt{grep}/\texttt{rg}/\texttt{find} invocations and 54 early budgeted prototype calls).
+  \item \textbf{Cross-Harness Corpus ($\mathcal{D}_1$):} 3,295 sessions totaling 315,624 tool calls and 705.6\,MB ($\approx$176.4M est.\ tokens) of captured tool output.
+  \item \textbf{Token-Accounting Trace ($\mathcal{D}_2$):} 197 consecutive sessions over 6.31 days (11,121 planner turns; 213.47M fresh \texttt{input\_tokens}, 2.451B \texttt{cache\_read\_tokens}, 15.11M \texttt{output\_tokens}). Within a 186-session tool-output audit subset of $\mathcal{D}_2$ (2,280 logged \texttt{PLANNER\_RESPONSE} steps), we observed 1,094 local raw shell searches (\texttt{grep}/\texttt{rg}/\texttt{find}) alongside 69 early \toolname\ prototype calls (55 CLI, 14 MCP).
 \end{itemize}
 
-\subsection{Taxonomy of POSIX Search Pathologies}
-Across $\mathcal{D}_1$, \textbf{38.1\%} of all tool invocations and \textbf{34.9\%} of raw tool output ($\approx$61.5M tokens) originate from search commands. Table~\ref{tab:taxonomy} summarizes the five dominant failure modes.
+Across $\mathcal{D}_1$, 38.1\% of tool calls and 34.9\% of output volume ($\approx$61.5M tokens) came from search (Table~\ref{tab:taxonomy}). Agents appended truncation pipes (\texttt{| head}, \texttt{| tail}, \texttt{| cut}) in 87.9\% of $\mathcal{D}_1$ shell searches (89.2\% in Claude Code), yet 20.1\% (220/1,094) of $\mathcal{D}_2$ local bash searches still exceeded the 45\,KiB (46,080\,B) harness ceiling (24.6\% hit 10\,KB caps in $\mathcal{D}_1$), spilling to temporary files (757 spillover re-reads in $\mathcal{D}_2$) and amplifying middle-context degradation~\cite{liu2024lost}. Follow-up file reads injected 2.7$\times$ the bytes of triggering searches (8.3 $\rightarrow$ 22.5\,MB in $\mathcal{D}_1$), 77.4\% of searches appeared in multi-turn chains (up to 53 consecutive searches), and 89.1\% of zero-hit queries triggered an immediate retry turn. Figure~\ref{fig:trunc} contrasts observed $>45$\,KiB truncation rates across tools.
 
 \begin{table}[t]
 \centering
-\caption{Empirical search pathologies across 3,295 cross-harness sessions ($\mathcal{D}_1$) and 197 token-accounted traces ($\mathcal{D}_2$).}
+\caption{Search pathologies across 3,295 cross-harness sessions ($\mathcal{D}_1$) and the 197-session / 186-session audit traces ($\mathcal{D}_2$).}
 \label{tab:taxonomy}
-\setlength{\tabcolsep}{3.5pt}
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{@{}llr@{}}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\columnwidth}{@{}Xlr@{}}
 \toprule
-\textbf{Failure Mode / Behavior} & \textbf{Scope} & \textbf{Rate / Count} \\
+\textbf{Observed Behavior} & \textbf{Scope} & \textbf{Rate / Count} \\
 \midrule
-Search share of tool calls & $\mathcal{D}_1$ (315,624 calls) & \textbf{38.1\%} \\
-Search share of raw output & $\mathcal{D}_1$ (705.6\,MB) & \textbf{34.9\%} \\
-Manual truncation piping (\texttt{| head}) & $\mathcal{D}_1$ (all / Claude) & \textbf{87.9\% / 89.2\%} \\
-Hard truncation wall hit & $\mathcal{D}_1$ (10K) / $\mathcal{D}_2$ (46K) & \textbf{24.6\% / 20.0\%} \\
-Zero-hit retry cascade & $\mathcal{D}_1$ (all / Claude) & \textbf{89.1\% / 89.4\%} \\
-Search-to-Read amplification & $\mathcal{D}_1$ (8.3 $\rightarrow$ 22.5\,MB) & \textbf{2.7$\times$} \\
-Multi-turn search chaining & $\mathcal{D}_1$ (max 53/chain) & \textbf{77.4\%} \\
-Spillover artifact re-reads & $\mathcal{D}_2$ (6.31 days) & \textbf{757 reads} \\
+Search share of tool calls & $\mathcal{D}_1$ (315,624) & \textbf{38.1\%} \\
+Search share of output & $\mathcal{D}_1$ (705.6\,MB) & \textbf{34.9\%} \\
+Manual pipes (\texttt{| head}) & $\mathcal{D}_1$ (all / Claude) & \textbf{87.9 / 89.2\%} \\
+Hard truncation hit & $\mathcal{D}_1$ (10K) / $\mathcal{D}_2$ (45\,KiB) & \textbf{24.6 / 20.1\%} \\
+Zero-hit retry & $\mathcal{D}_1$ (all / Claude) & \textbf{89.1 / 89.4\%} \\
+Paired Search$\rightarrow$Read & $\mathcal{D}_1$ (8.3$\rightarrow$22.5\,MB) & \textbf{2.7$\times$} \\
+Multi-turn chaining & $\mathcal{D}_1$ (max 53) & \textbf{77.4\%} \\
+Spillover re-reads & $\mathcal{D}_2$ (6.31 days) & \textbf{757 reads} \\
 \bottomrule
-\end{tabular}%
-}
+\end{tabularx}
 \end{table}
-
-\paragraph{Defensive Piping and Silent Truncation.}
-Agents defensively append shell pipes (\texttt{| head}, \texttt{| tail}, \texttt{| cut}) in \textbf{87.9\%} of shell searches (\textbf{89.2\%} in Claude Code). Even with manual piping, \textbf{20.0\%} of raw bash searches in $\mathcal{D}_2$ (and \textbf{24.6\%} under 10\,KB caps in $\mathcal{D}_1$) hit hard truncation walls, spilling results to temporary files (\textbf{757} follow-up artifact re-reads in $\mathcal{D}_2$) and discarding lexicographically later files while amplifying ``lost-in-the-middle'' attention loss~\cite{liu2024lost}.
-
-\paragraph{Search-to-Read Amplification and Retry Spirals.}
-Raw line matches lack enclosing definitions, causing agents to chain immediately into \texttt{read\_file} after \textbf{54.6\%} of local bash search turns in $\mathcal{D}_2$ (\textbf{2.7$\times$} byte amplification in $\mathcal{D}_1$: 22.5\,MB of file reads following 8.3\,MB of searches). Separately, \textbf{89.1\%} of empty results triggered immediate retry turns, frequently due to POSIX BRE \texttt{|} traps on macOS, \texttt{grep -P} crashes, or identifier casing mismatches---mirroring the coarse-retrieval vs.\ re-ranking failure split reported by Wang et al.~\cite{wang2026greprag}.
-
-\subsection{The Multi-Turn Context Compounding Law}
-Search output tokens are not paid once. Every unpruned token emitted at turn $t$ persists inside the prompt prefix for all $R_t$ subsequent planner turns until context compaction or task completion:
-\begin{equation}
-  T_{\text{billed}}(\Delta) = \Delta_{\text{first}} + (R_t - 1)\,\Delta_{\text{cached}}
-  \label{eq:compound}
-\end{equation}
-In $\mathcal{D}_2$, local raw bash searches occur with a mean of \textbf{$\bar{R} = 38.5$} remaining turns (median $23.0$) in the same epoch. Furthermore, eliminating a single forced \texttt{read\_file} turn avoids re-processing the full active session context (median \textbf{216,480 tokens/turn} across $\mathcal{D}_2$, adding 1--17\,s of inference latency). Figure~\ref{fig:trunc} contrasts observed $>46$\,KB truncation rates across tools in $\mathcal{D}_2$.
 
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}
 \begin{axis}[
   width=\columnwidth,
-  height=4.3cm,
+  height=3.5cm,
   ybar,
-  bar width=15pt,
+  bar width=18pt,
+  bar shift=0pt,
   symbolic x coords={Raw Bash, CLI, MCP},
-  xticklabels={Raw Bash, \toolname\ CLI, \toolname\ MCP},
-  xtick=data,
+  xtick={Raw Bash, CLI, MCP},
+  xticklabels={
+    \shortstack{Raw Bash\\{\tiny($n{=}1{,}094$)}},
+    \shortstack{\toolname\ CLI\\{\tiny($n{=}55$)}},
+    \shortstack{\toolname\ MCP\\{\tiny($n{=}14$)}}
+  },
   ymin=0,
   ymax=27,
-  ylabel={Truncation Rate (\%)},
+  ylabel={$>45$\,KiB Clip Rate (\%)},
   nodes near coords,
   every node near coord/.append style={font=\scriptsize},
   ymajorgrids=true,
   grid style={dashed,slateMid!25},
   enlarge x limits=0.28,
-  tick label style={font=\small},
-  label style={font=\small},
+  tick label style={font=\footnotesize},
+  label style={font=\footnotesize},
   axis lines*=left
 ]
-\addplot[fill=amberWarn!85,draw=amberWarn] coordinates {(Raw Bash, 20.1) (CLI, 5.5) (MCP, 0.0)};
+\addplot[fill=amberWarn!85,draw=amberWarn] coordinates {(Raw Bash, 20.1)};
+\addplot[fill=emeraldMain!85,draw=emeraldDark] coordinates {(CLI, 5.5) (MCP, 0.0)};
 \end{axis}
 \end{tikzpicture}
-\caption{Observed $>46$\,KB hard truncation rate in production traces ($\mathcal{D}_2$): \textbf{20.1\%} of 1,094 local bash searches clip blindly vs.\ \textbf{5.5\%} for \toolname\ CLI and \textbf{0.0\%} for \toolname\ MCP.}
+\caption{Observed $>45$\,KiB (46,080\,B) truncation rate in the 186-session $\mathcal{D}_2$ audit: 20.1\% (220/1,094) for local raw bash vs.\ 5.5\% (3/55) for early prototype CLI and 0.0\% (0/14) for MCP (and 0/3,676 calls across subsequent 11-day use).}
 \label{fig:trunc}
 \end{figure}
 
-\section{System Architecture}
+\subsection{Prompt-Cached Cost vs.\ Token Break-Even Model}
+\label{sec:costmodel}
+Every unpruned token block of size $\Delta$ written into context at turn $t$ incurs a cache write price $p_{\text{write}}$ once and is re-read at cache read price $p_{\text{read}}$ across the remaining $R_t$ planner turns:
+\begin{equation}
+  C_{\text{billed}}(\Delta) = \Delta\,\big(p_{\text{write}} + \max(R_t - 1, 0)\,p_{\text{read}}\big)
+  \label{eq:cost}
+\end{equation}
+In our Section~\ref{sec:agents} Claude Code traces, verified 1-hour prompt-caching rates have a \textbf{40:1 write-to-read ratio} (\$4.00/M write vs.\ \$0.10/M read on \texttt{claude-sonnet-5-5}; \$8.00/M vs.\ \$0.20/M on \texttt{claude-opus-5-5}; matching Claude Code's reported \texttt{total\_cost\_usd} within $<5{\times}10^{-7}$ USD rounding across all 108 runs in the 6-decimal public JSON). Under Eq.~\ref{eq:cost} at 40:1 pricing, cumulative re-reads tie the initial write at $R_t = 41$ turns (comparable to $\mathcal{D}_2$'s mean $\bar{R}=38.5$, median $23.0$).
+
+Registering eager MCP tools introduces an important asymmetry between \emph{total context tokens} and \emph{billed dollars}. Let $\Delta_{\text{schema}}$ be the static per-turn MCP tool-definition prefix (paid from Turn~1 as a warm cache \emph{read} $p_{\text{read}}$ once cached, totaling $T\,\Delta_{\text{schema}}$ cached tokens over $T$ turns), and let $S_{\text{saved}}$ be cumulative tool-output tokens avoided at average midpoint $T/2$ (which would have been freshly \emph{written} at $p_{\text{write}} = \rho\,p_{\text{read}}$ and re-read $\approx T/2$ times). Holding turn count $T$ fixed, net savings require:
+\begin{align}
+  \text{Context break-even:} &\quad S_{\text{saved}} > 2\,\Delta_{\text{schema}} \label{eq:tok_be} \\
+  \text{Billed-cost break-even:} &\quad S_{\text{saved}} > \frac{T}{\rho + T/2}\,\Delta_{\text{schema}} \label{eq:cost_be}
+\end{align}
+In Section~\ref{sec:agents}, we observe $\Delta_{\text{schema}} \approx 1{,}812$ tokens/turn for 6 eager \toolname\ MCP tools inside Claude Code. Eq.~\ref{eq:tok_be} predicts that short trajectories ($T \approx 6$, raw payload $<5$\,KiB) cannot amortize eager MCP in \emph{context tokens} ($2\,\Delta_{\text{schema}} \approx 3{,}624$ tok), whereas under $\rho=40$ Eq.~\ref{eq:cost_be} predicts a much lower \emph{dollar} break-even ($\approx 0.14\,\Delta_{\text{schema}} \approx 250$ tok at $T=6$)---reconciling why Sonnet~5.5 MCP can simultaneously exhibit higher cached context tokens and slightly lower billed cost on short runs.
+
+\section{System Architecture (\texorpdfstring{\texttt{v1.5.0}}{v1.5.0})}
 \label{sec:arch}
 
-\toolname\ is implemented in 4,145 lines of zero-dependency Go (\texttt{CGO\_ENABLED=0}) across seven internal packages (\texttt{ignore}, \texttt{lang}, \texttt{engine}, \texttt{budget}, \texttt{mcp}, \texttt{macos}, \texttt{telemetry}), producing static binaries for Linux, macOS, and Windows.
+\toolname\ \texttt{v1.5.0} comprises 7,578 lines of zero-dependency production Go (\texttt{CGO\_ENABLED=0}, plus 1,837 test LOC) across seven internal packages (\texttt{ignore}, \texttt{lang}, \texttt{engine}, \texttt{budget}, \texttt{mcp}, \texttt{macos}, \texttt{telemetry}), compiling to static binaries for Linux, macOS, and Windows. Table~\ref{tab:compare} positions \toolname\ relative to existing retrieval utilities and agent toolkits.
 
-\subsection{Noise-Aware Traversal and Fail-Closed Safety}
-\toolname\ combines \texttt{.gitignore} pruning with agent-specific exclusions (\texttt{.git}, \texttt{node\_modules}, \texttt{.build}, \texttt{DerivedData}, \texttt{.venv}, lockfiles, minified bundles, and macOS FileProvider \texttt{CloudStorage} mounts that hang directory walks in kernel uninterruptible sleep). The persistent MCP server additionally enforces a $<1$\,ms fail-closed guard refusing accidental filesystem root (\texttt{/}) walks unless \texttt{allow\_root=true} is explicitly passed.
+\begin{table*}[t]
+\centering
+\caption{Design positioning of \toolname\ \texttt{v1.5.0} relative to search utilities and coding-agent retrieval systems (empirical timings appear in Table~\ref{tab:pub_w1w7}). In CLI mode \toolname\ needs no background process; in MCP mode the host spawns a lightweight stdio process.}
+\label{tab:compare}
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabularx}{\textwidth}{@{}Xccccccc@{}}
+\toprule
+\textbf{System / Paradigm} & \textbf{No Index} & \textbf{No BG Service} & \textbf{No GPU} & \textbf{No CGO/AST} & \textbf{Budget} & \textbf{Scope/Slices} & \textbf{Retry} \\
+\midrule
+POSIX \texttt{grep} / \texttt{ripgrep}~\cite{gallant2016ripgrep} & \cmark & \cmark & \cmark & \cmark & \xmark & \xmark & \xmark \\
+Universal Ctags~\cite{ctags} / \texttt{git grep -W} & Partial & \cmark & \cmark & \cmark & \xmark & Partial & \xmark \\
+\texttt{ast-grep}~\cite{astgrep} & \cmark & \cmark & \cmark & \xmark\ (TS) & \xmark & Partial & \xmark \\
+SWE-agent \texttt{search\_dir}~\cite{yang2024sweagent} & \cmark & \cmark & \cmark & \cmark & Line cap & \xmark & \xmark \\
+Aider Repo Map~\cite{gauthier2024aider} & \xmark\ (Tags) & \cmark & \cmark & \xmark\ (TS) & \cmark\ (Map) & Outline & \xmark \\
+\texttt{GrepRAG}~\cite{wang2026greprag} & \cmark & \cmark & \cmark & \xmark\ (ID) & Ranked & \xmark & \xmark \\
+LSP Toolkits (\texttt{Serena}~\cite{serena2025}) & \xmark & \xmark\ (LSP) & \cmark & \cmark & Partial & \cmark & \xmark \\
+Embedding Grep (\texttt{mgrep}~\cite{mgrep2025}) & \xmark\ (Watch) & \xmark & \xmark & \cmark & Partial & \xmark & Sem. \\
+RL Retriever (\texttt{CodeGrep}~\cite{chen2026codegrep}) & \cmark & \xmark\ (14B) & \xmark & \cmark & Learned & Multi-turn & Learned \\
+\midrule
+\textbf{\toolname\ \texttt{v1.5.0} (CLI / stdio MCP)} & \cmark & \cmark\ (CLI) & \cmark & \cmark & \cmark\ (Soft) & \cmark & \cmark \\
+\bottomrule
+\end{tabularx}
+\end{table*}
 
-\subsection{Definition-First Salience Scoring}
-Instead of outputting matches in arbitrary filesystem order, \texttt{engine.Search} detects enclosing declarations across 20+ extensions (\texttt{Go}, \texttt{Swift}, \texttt{TypeScript/JS}, \texttt{Python}, \texttt{Rust}, \texttt{C/C++}, \texttt{Java/Kotlin}, \texttt{Markdown}) and scores each matching file $f$ with match set $M_f$:
+\subsection{Noise-Aware Traversal and Definition-First Scoring}
+\toolname\ inherits ancestor \texttt{.gitignore}/\texttt{.tokgrepignore} files, compiles root-level exact-name and extension rules into frozen $O(1)$ lookup maps, skips vendor/build/lockfile/Apple-bundle/FileProvider paths, and enforces a $<1$\,ms fail-closed guard against bare \texttt{/} or \texttt{\$HOME} walks unless \texttt{allow\_root} is set. Across 40 code/config extensions (\texttt{Go}, \texttt{Swift}, \texttt{TypeScript/JS}, \texttt{Python}, \texttt{Rust}, \texttt{C/C++}, \texttt{Java/Kotlin}, \texttt{YAML}, \texttt{Markdown}), \texttt{engine.Search} scores each matching file $f$ with match set $M_f$:
 \begin{align}
   \text{Score}(f) &= 50 + \mathbb{I}_{d>0}\big(100 + \min(15d, 60)\big) \nonumber \\
   &\quad + \mathbb{I}_{w>0}\big(45 + \min(4w, 20)\big) + 30\,\mathbb{I}_{\text{src}}(f) \nonumber \\
   &\quad + 15\,\mathbb{I}_{\text{dirty}}(f) + \min(3|M_f|, 24) - P_{\text{noise}}(f)
   \label{eq:score}
 \end{align}
-where $d$ is whole-word hits on declaration lines (annotated with \texttt{$\star$}), $w$ is whole-word identifier hits, $\mathbb{I}_{\text{src}}$ rewards core source directories (\texttt{src/}, \texttt{internal/}, \texttt{pkg/}, \texttt{cmd/}), $\mathbb{I}_{\text{dirty}}$ boosts files modified in the active Git working tree, and $P_{\text{noise}}$ penalizes tests ($-20$ unless \texttt{--tests}), docs/configs ($-25$), and fixtures/mocks ($-20$).
+where $w$ is whole-word hits, $d \le w$ is whole-word declaration hits, $\mathbb{I}_{\text{src}}$ rewards source trees (\texttt{src/}, \texttt{sources/}, \texttt{internal/}, \texttt{pkg/}, \texttt{cmd/}, \texttt{lib/}, \texttt{app/}, or \texttt{/src/}), $\mathbb{I}_{\text{dirty}}$ boosts Git-modified files, and $P_{\text{noise}}(f) \in [0, 65]$ penalizes tests ($+20$, unless \texttt{{-}{-}tests}), docs/configs ($+25$), and fixture/mock/snapshot/example paths ($+20$). Declaration hits emit \texttt{Lstart-Lend$\star$} spans directly in compact mode.
 
-\subsection{Token-Budgeted Packing, Scope, and Recovery}
-Under a target token budget $B$ (default $1{,}200$ for search and $2{,}000$ for scope across CLI and MCP, estimated as $\lceil\text{bytes}/4\rceil$; bounded within $B + \Delta_{\text{footer}}$ to guarantee at least the top-ranked file and a compact overflow summary), \texttt{budget.FormatResult} greedily packs top-scored files without tripping harness truncation across four views:
-\begin{itemize}
-  \item \textbf{Compact (\toolname\ \texttt{<pat>}):} Grouped by ranked file with enclosing symbol tags and centered 180-char windows.
-  \item \textbf{Scope (\toolname\ \texttt{-s <pat>}):} Extracts balanced brace or indentation blocks of enclosing functions/classes in 1 turn (eliding bodies $>55$ lines while preserving boundaries).
-  \item \textbf{Batch (\toolname\ \texttt{-q p1 -q p2}):} Evaluates multiple queries in one filesystem walk with zero extra spawns.
-  \item \textbf{Outline \& Map (\texttt{outline}, \texttt{map}):} Produces exact \texttt{Lstart-Lend} file skeletons and concise repo maps under $1.5$K tokens.
-\end{itemize}
-To eliminate dialect and casing retries, \toolname\ normalizes POSIX BRE \texttt{|} alternation, falls back to literal matching on invalid regex syntax, accepts standard \texttt{grep}/\texttt{rg} flags (\texttt{-rn}, \texttt{-E}, \texttt{-w}, \texttt{-F}, \texttt{-C}), and runs a deterministic 4-stage zero-hit fallback (\texttt{camelCase}/\texttt{snake\_case}/\texttt{kebab-case} identifier splitting $\rightarrow$ case-insensitive retry $\rightarrow$ sub-token filename match $\rightarrow$ multi-token file co-occurrence). The persistent \texttt{mcp} mode serves six schema-validated JSON-RPC tools with alias normalization (\texttt{dir}$\rightarrow$\texttt{path}, \texttt{pat}/\texttt{queries}$\rightarrow$\texttt{pattern}) and cross-platform bounded filesystem fallback for recency/type queries (\texttt{mac}).
+\subsection{Low-Latency Engine, Soft Budgets, and MCP Ceilings}
+Five systems optimizations keep \toolname\ competitive with \texttt{ripgrep}: (1)~a 3-syscall Unix regular-file reader into pooled 64\,KiB buffers with overflow-safe streaming for FIFOs/\texttt{<(...)}; (2)~regex AST disjunctive normal form literal witnesses with rarest-byte ASCII folding anchors; (3)~iterative top-$K$ block-comment-aware symbol enrichment ($K=\max(96,\lfloor B/10\rfloor)$) over single-line \texttt{IsQuickDefLine} over-approximation; (4)~byte-native \texttt{ExtractTopSymbolNames} reducing \texttt{internal/lang} TypeScript heap allocations by 97.0\% (11,946 $\rightarrow$ 362\,B/op at 74.4\,$\mu$s); and (5)~async 2\,s singleflight Git-dirty caching.
 
-\begin{table*}[t]
-\centering
-\caption{Architectural positioning of \toolname\ relative to existing code-search tools and retrieval agents.}
-\label{tab:compare}
-\setlength{\tabcolsep}{4pt}
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lcccccc@{}}
-\toprule
-\textbf{System / Paradigm} & \textbf{Zero-Index Cold Start} & \textbf{Zero LSP / Daemon} & \textbf{Zero GPU / CGO} & \textbf{Hard Token Budget} & \textbf{1-Turn Scope (\texttt{-s})} & \textbf{BSD / Casing Recovery} \\
-\midrule
-POSIX \texttt{grep} / \texttt{ripgrep}~\cite{gallant2016ripgrep} & \cmark & \cmark & \cmark & \xmark & \xmark & \xmark \\
-\texttt{ast-grep} (\texttt{sg}) & \cmark & \cmark & \xmark\ (Tree-Sitter) & \xmark & Partial (AST query) & \xmark \\
-LSP Agent IDEs (e.g., \texttt{Serena}) & \xmark & \xmark\ (LSP servers) & \cmark & Partial & \cmark & \xmark \\
-Embedding Grep (e.g., \texttt{mgrep}, \texttt{ogrep}) & \xmark\ (Vector watch) & \xmark & \xmark & Partial & \xmark & Semantic \\
-RL Retriever Agent (\texttt{CodeGrep}~\cite{chen2026codegrep}) & \cmark & \xmark\ (14B model) & \xmark\ (GPU) & Learned & Multi-turn & Learned \\
-\midrule
-\textbf{\toolname\ (CLI + MCP, this work)} & \cmark & \cmark & \cmark & \cmark & \cmark & \cmark \\
-\bottomrule
-\end{tabular}%
-}
-\end{table*}
+Under a caller-configurable soft budget $B$ (default 1,200 search, 2,000 scope, 2,400 slices; estimated via $\lceil\text{bytes}/4\rceil$, reserving 80 tokens for header/overflow summary and dynamically tightening per-file hit caps to 3--4 when $>10$ files match), \toolname\ provides \textbf{Compact} (file-grouped hits with \texttt{Lstart-Lend$\star$} spans; queries with $\le 8$ total matches and $<1{,}024$\,B raw collapse to single-line micro output), \textbf{Scope} (\texttt{-s}, balanced brace/indent bodies elided above 55 lines), \textbf{Multi-Slice} (\texttt{slice} / \texttt{tokgrep\_scope(slices)} for batched line-numbered \texttt{path:start-end} or \texttt{path:line} anchors), \textbf{Batch} (\texttt{-q}, single-pass multi-pattern search), and \textbf{Outline / Map / Spotlight} (\texttt{outline}, \texttt{map {-}{-}depth N}, \texttt{mac}). BRE \texttt{|} normalization, malformed-regex literal fallback, \texttt{grep}/\texttt{rg} flags, and a 5-stage zero-hit cascade reduce empty-query retries. The stdio MCP server exposes 6 strict tools (3,668\,B raw JSON Schema) with fail-closed runtime alias normalization and an optional fail-closed server-side budget ceiling (\texttt{TOKGREP\_MCP\_MAX\_BUDGET}, Section~\ref{sec:oss_audits}).
 
-\begin{figure*}[t]
-\centering
-\begin{tikzpicture}
-\begin{axis}[
-  width=0.88\textwidth,
-  height=4.3cm,
-  ybar=5pt,
-  bar width=16pt,
-  symbolic x coords={Steps / Task, Truncations, Uncached Input, Total Context},
-  xticklabels={
-    Steps / Task,
-    Truncation Events,
-    Uncached Input ($\times 10^4$),
-    Total Context ($\times 10^5$)
-  },
-  xtick=data,
-  ymin=0,
-  ymax=122,
-  ylabel={Scaled Value},
-  legend style={at={(0.5,1.04)},anchor=south,legend columns=2,draw=none,font=\small,/tikz/every even column/.append style={column sep=12pt}},
-  nodes near coords,
-  every node near coord/.append style={font=\scriptsize},
-  ymajorgrids=true,
-  grid style={dashed,slateMid!25},
-  enlarge x limits=0.18,
-  tick label style={font=\small},
-  label style={font=\small},
-  axis lines*=left
-]
-\addplot[fill=slateMid!70,draw=slateDark] coordinates {
-  (Steps / Task, 107.0)
-  (Truncations, 5.3)
-  (Uncached Input, 55.4)
-  (Total Context, 41.8)
-};
-\addplot[fill=emeraldMain!85,draw=emeraldDark] coordinates {
-  (Steps / Task, 66.8)
-  (Truncations, 0.8)
-  (Uncached Input, 28.6)
-  (Total Context, 31.8)
-};
-\legend{Baseline Raw \texttt{rg}/Bash Subagents ($n=3$), \toolname\ Subagents ($n=4$)}
-\end{axis}
-\end{tikzpicture}
-\caption{Live production A/B comparison across parallel multi-file code-review subagents (uncached input scaled in $10^4$ tokens and total context in $10^5$ tokens; exact figures in Table~\ref{tab:ab}). \toolname\ cuts steps by \textbf{37.6\%}, truncations by \textbf{84.9\%}, uncached input tokens by \textbf{48.4\%}, and total context tokens by \textbf{24.0\%}.}
-\label{fig:ab}
-\end{figure*}
+\section{Retrieval Quality, Ablation, Proxy BPE Calibration, and Public Microbenchmarks}
+\label{sec:retrieval}
 
-\section{Empirical Evaluation}
-\label{sec:eval}
+To eliminate private-repository opacity, we evaluate \toolname\ \texttt{v1.5.0} via \texttt{benchmarks/bench\_public\_suite.py} across four pinned public repositories spanning four languages: \texttt{ripgrep} (Rust, \texttt{3e85c6c}, 230 files), \texttt{gh-cli} (Go, \texttt{402901d}, 1,723 files), \texttt{fastapi} (Python, \texttt{db70c3c}, 2,803 files), and \texttt{vite} (TypeScript, \texttt{38cc8c9}, 3,018 files), alongside our prior private Swift Repo~A (436 files) and 53-query replay.
 
-We evaluate \toolname\ across three settings: (1)~a 53-query historical replay, (2)~controlled cross-repository benchmarks, and (3)~live production multi-agent code reviews.
-
-\subsection{Historical 53-Query Replay}
-Replaying 53 real queries sampled from historical agent transcripts against live repositories (Table~\ref{tab:replay}), \toolname\ cut emitted output by \textbf{98.1\%} (9,040\,KB $\rightarrow$ 174\,KB, \textbf{52.0$\times$} smaller) with \textbf{0\%} truncation. Single-turn \texttt{-s} emitted \textbf{21.0\%} fewer tokens than multi-turn \texttt{Search + Read} chains while removing the follow-up turn, achieved lower p50 latency than \texttt{rg} (664\,ms vs.\ 706\,ms), and recovered \textbf{16/53} queries where BSD \texttt{grep} (or \texttt{rg} on BRE \texttt{\textbackslash|}) returned zero hits.
-
-\begin{table}[t]
-\centering
-\caption{53-query historical replay against live repositories.}
-\label{tab:replay}
-\setlength{\tabcolsep}{3.5pt}
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-\textbf{Metric} & \textbf{Baseline (\texttt{rg}/Hist.)} & \textbf{\toolname} & \textbf{Delta} \\
-\midrule
-Total search output & 9,040\,KB & \textbf{174\,KB} & \textbf{$-98.1\%$ (52.0$\times$)} \\
-1-turn \texttt{-s} vs.\ Search+Read & 100\% (2+ turns) & \textbf{79.0\% (1 turn)} & \textbf{$-21.0\%$ output} \\
-Latency p50 / p90 & 706 / 767\,ms & \textbf{664} / 1,005\,ms & $-6.0\%$ p50 \\
-Broken BSD queries & 0 / 53 & \textbf{16 / 53} & \textbf{+16 recovered} \\
-\bottomrule
-\end{tabular}%
-}
-\end{table}
-
-\subsection{Controlled Cross-Repository Benchmarks (\texttt{W1--W7})}
-We ran 7 workloads (1 warmup + 5 timed runs; 4.0\,s subprocess cap; tokens estimated as $\lceil\text{UTF-8 bytes}/4\rceil$) across two anonymized real production repositories: \textbf{Repository A} (a 182-file Swift desktop/mobile codebase with a 7,261-line state module) and \textbf{Repository B} (a 3,381-file TypeScript/React + Python analytics monorepo). Table~\ref{tab:bench} compares unexcluded \texttt{grep}/\texttt{find}, excluded \texttt{grep}, \texttt{rg}, \toolname\ CLI, and persistent \toolname\ MCP.
+\subsection{Multi-Language Definition Recall vs.\ Naive and Skilled \texttt{rg}}
+We execute every tool from inside each clone (\texttt{cwd=repo}) so \texttt{rg}, \texttt{git grep}, and \toolname\ all emit identical repo-relative paths with zero directory-prefix inflation. We enumerate candidate non-test symbol definitions strictly over \texttt{rg {-}{-}files} (100\% \texttt{.gitignore} alignment, recording all valid declaration sites per symbol). For every symbol with $\ge$10 raw \texttt{rg} hits ($N=2{,}615$ across the four OSS repos; $N=968$ clipped $>4{,}800$\,B), we compare naive \texttt{rg -n {-}{-}sort path {-}{-}max-columns 180 | head -c 4800}, skilled \texttt{rg -n -m 3 {-}{-}sort path {-}{-}max-columns 180 | head -c 4800}, and \texttt{tokgrep {-}{-}budget 1200}---verified both naturally and under the exact same 4,800\,B hard truncation---using exact \texttt{(rel\_path, line\_num)} matching (Table~\ref{tab:pub_recall}). We also report static \textbf{all-references recall} and \textbf{distinct-file coverage} inside the 4,800\,B envelope.
 
 \begin{table*}[t]
 \centering
-\caption{Controlled head-to-head benchmarks (\texttt{W1--W7}, median of 5 warm runs). \textbf{Bold} highlights best token efficiency or MCP latency; ``Trunc.'' denotes exceeding the 46,080-byte harness ceiling.}
-\label{tab:bench}
-\setlength{\tabcolsep}{4pt}
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrr@{}}
+\caption{Public multi-language recall @ 4,800\,B with repo-relative paths (\texttt{tokgrep v1.5.0} vs.\ naive \texttt{rg | head} and skilled \texttt{rg -m 3 | head}) on all \texttt{rg}-visible clipped crowded symbols ($\ge$10 hits and $>4{,}800$\,B raw, $N=968$), plus all $\ge$10 pooled ($N=2{,}615$) and private Swift Repo~A. Hard-truncating \toolname\ at exactly 4,800\,B yields identical recall on every row (883/968).}
+\label{tab:pub_recall}
+\scriptsize
+\setlength{\tabcolsep}{1.8pt}
+\begin{tabularx}{\textwidth}{@{}Xlrrrrrrrr@{}}
 \toprule
-\textbf{Workload (Repository)} & \textbf{Raw \texttt{grep}/\texttt{find}} & \textbf{Excluded \texttt{grep}} & \textbf{\texttt{ripgrep} (\texttt{rg})} & \textbf{\toolname\ CLI} & \textbf{\toolname\ MCP} \\
+\textbf{Repo (SHA)} & \textbf{Lang} & \textbf{$N$} & \textbf{\texttt{rg}} & \textbf{\texttt{rg -m 3}} & \textbf{\toolname} & \textbf{Disc.\ (m3)} & \textbf{McN $p$} & \textbf{All-Ref (\texttt{rg}/m3/tg)} & \textbf{File Cov.\ (\texttt{rg}/m3/tg)} \\
 \midrule
-\textbf{W1:} Repo Map (Repo B) & 12.3\,ms / 8,554 tok & N/A & 20.9\,ms / 88,708 (Trunc.) & 96.5\,ms / \textbf{1,360} & 77.5\,ms / \textbf{1,360 tok} \\
-\textbf{W2:} Domain Symbol (Repo A) & $>4{,}000$\,ms Timeout & 315.9\,ms / 13,785 (Trunc.) & 22.1\,ms / 13,751 (Trunc.) & 34.3\,ms / \textbf{1,311} & \textbf{19.4\,ms} / 1,512 tok \\
-\textbf{W3:} High-Freq Term (Repo B) & $>4{,}000$\,ms Timeout & 410.0\,ms / 938,694 (Trunc.) & 58.6\,ms / 512,724 (Trunc.) & 90.9\,ms / \textbf{1,294} & 88.5\,ms / 1,503 tok \\
-\textbf{W4:} 1-Turn Body \texttt{-s} (Repo A) & N/A & 406.5\,ms / 1,970* (Inc.) & 23.0\,ms / 1,970* (Inc.) & 33.0\,ms / \textbf{1,325} (Full) & \textbf{18.3\,ms} / \textbf{1,325} (Full) \\
-\textbf{W5:} 5-Query Batch (Repo A) & N/A & 1,996.0\,ms / 3,362 (5x) & 125.3\,ms / 3,261 (5x) & 48.0\,ms / \textbf{1,024} (1x) & \textbf{35.7\,ms} / \textbf{1,024} (0x) \\
-\textbf{W6:} 7,261L File Outline (Repo A) & 100,620 tok (full read) & 15.7\,ms / 6,387 (flat) & N/A & 30.3\,ms / \textbf{1,478} & \textbf{17.4\,ms} / \textbf{1,478} (-98.5\%) \\
+\texttt{ripgrep} (\texttt{3e85c6c}) & Rust & 236 & 51.3\% & 49.6\% & \textbf{91.1\%} & 99/1 & $1.6{\times}10^{-28}$ & \textbf{40.8}/23.2/27.2\% & 46.4/\textbf{83.3}/77.0\% \\
+\texttt{gh-cli} (\texttt{402901d}) & Go & 515 & 50.7\% & 54.2\% & \textbf{92.0\%} & 210/15 & $3.6{\times}10^{-45}$ & \textbf{36.3}/26.2/29.1\% & 39.2/\textbf{60.3}/51.1\% \\
+\texttt{fastapi} (\texttt{db70c3c}) & Py & 111 & 20.7\% & 19.8\% & \textbf{84.7\%} & 72/0 & $4.2{\times}10^{-22}$ & \textbf{28.7}/23.5/23.0\% & 32.2/\textbf{42.4}/33.9\% \\
+\texttt{vite} (\texttt{38cc8c9}) & TS & 106 & 30.2\% & 45.3\% & \textbf{94.3\%} & 52/0 & $4.4{\times}10^{-16}$ & \textbf{40.3}/32.8/34.7\% & 43.0/\textbf{64.2}/59.0\% \\
 \midrule
-\textbf{W7a:} BSD Alternation \texttt{|} & 573.9\,ms / 0 hits & N/A & N/A & --- & \textbf{47.4\,ms / 10 hits} \\
-\textbf{W7b:} PCRE \texttt{-P} Regex & Crash (exit 2, 5.2\,ms) & N/A & N/A & --- & \textbf{32.3\,ms / 78 hits} \\
-\textbf{W7c:} \texttt{snake\_case} on camel & 0 hits & 0 hits & 0 hits & --- & \textbf{51.5\,ms / Recovered} \\
+\textbf{Pooled Clipped} & \textbf{4} & \textbf{968} & 45.1\% & 48.1\% & \textbf{91.2\%} & \textbf{433/16} & $\mathbf{1.4{\times}10^{-106}}$ & \xmark & \xmark \\
+\textbf{Pooled All $\ge$10} & \textbf{4} & \textbf{2,615} & 79.7\% & 70.9\% & \textbf{96.2\%} & \textbf{686/26} & $\mathbf{2.2{\times}10^{-167}}$ & \xmark & \xmark \\
+\midrule
+Repo~A ($\ge$3/$\ge$10) & Swift & 1,561/823 & 87.3/75.8 & \xmark & \textbf{98.6/97.3} & 177/0$^\dagger$ & $1.0{\times}10^{-53}$ & \xmark & \xmark \\
 \bottomrule
-\end{tabular}%
-}
+\end{tabularx}
 \begin{flushleft}
-\footnotesize{*W4 effective 2-turn token total includes reading the first 150 lines of the matched file after single-line \texttt{grep}/\texttt{rg} hits (``Inc.'' = incomplete balanced body in turn 1; ``Full'' = complete balanced enclosing function returned in 1 turn).}
+\footnotesize{$^\dagger$Private Repo~A discordant pairs and McNemar $p$ are vs.\ naive \texttt{rg | head}; pooled clipped discordant pairs vs.\ naive \texttt{rg | head} are 467 / 21 ($p=9.5\times10^{-111}$, identical under strict 4,800\,B hard truncation of \toolname). Ground truth uses line-anchored per-language regexes matching \toolname's lexical class (Section~\ref{sec:threats}).}
 \end{flushleft}
 \end{table*}
 
-Key takeaways from Table~\ref{tab:bench}:
+Across all $N=968$ clipped public symbols, \toolname\ lifts primary-definition recall from \textbf{45.1\%} (naive \texttt{rg}) and \textbf{48.1\%} (skilled \texttt{rg -m 3}) to \textbf{91.2\%} ($+43.1$\,pp over \texttt{rg -m 3}; 433 vs.\ 16 discordant pairs, $p=1.4\times10^{-106}$). Critically, although 573/968 natural \texttt{{-}{-}budget 1200} outputs slightly exceeded 4,800\,B (soft line-boundary flushing), hard-truncating \toolname\ to exact $\le$4,800\,B preserves \textbf{100\% of definition hits (883/968, 91.2\%)} because definitions rank at the top. On all $N=2{,}615$ symbols ($\ge$10 hits), \texttt{rg -m 3} drops below naive \texttt{rg} (70.9\% vs.\ 79.7\%) because \texttt{-m 3} aborts scanning a file after 3 early references before reaching a definition lower in the file. Table~\ref{tab:pub_recall} also reveals a clean retrieval tradeoff: inside 4,800\,B, naive \texttt{rg} packs higher raw \emph{all-references recall} (28.7\%--40.8\% vs.\ 23.0\%--34.7\% for \toolname) because it omits headers and scope spans, and skilled \texttt{rg -m 3} packs higher \emph{distinct-file coverage} (42.4\%--83.3\% vs.\ 33.9\%--77.0\%, whereas \toolname\ beats naive \texttt{rg}'s 32.2\%--46.4\% on all 4 repos)---previewing the caller-breadth tradeoff observed live in Section~\ref{sec:oss_audits}. (On our earlier 53-query replay on \texttt{v1.1.0}, \toolname\ compressed output 98.1\%, 9,040 $\rightarrow$ 174\,KB, recovered 16/53 broken BSD queries, and cut median latency $-5.9\%$ while trading $+31.0\%$ at $p_{90}$.)
+
+\subsection{Equation~\ref{eq:score} Component Ablation (All 8 Variants)}
+To isolate which components of Eq.~\ref{eq:score} drive recall and ranking, we evaluate an 8-variant Python simulator over the exact same $N=968$ clipped public symbols, holding compact 140-char line formatting and the 4,800\,B budget fixed (Figure~\ref{fig:ablation}; clean checkouts hold $\mathbb{I}_{\text{dirty}}=0$).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth,
+  height=4.2cm,
+  ybar=1.5pt,
+  bar width=6pt,
+  symbolic x coords={A0,A1,A2,A3,A4,A5,A6,A7},
+  xtick=data,
+  xticklabels={
+    \shortstack{A0\\{\tiny Path}},
+    \shortstack{A1\\{\tiny +Cap5}},
+    \shortstack{A2\\{\tiny Dens}},
+    \shortstack{A3\\{\tiny Prior}},
+    \shortstack{A4\\{\tiny Word}},
+    \shortstack{A5\\{\tiny Def}},
+    \shortstack{A6\\{\tiny D+W}},
+    \shortstack{A7\\{\tiny Full}}
+  },
+  ymin=0,
+  ymax=128,
+  ytick={0,25,50,75,100},
+  ylabel={Score (\%)},
+  legend style={at={(0.5,1.03)},anchor=south,legend columns=2,draw=none,font=\scriptsize},
+  nodes near coords,
+  every node near coord/.append style={font=\tiny,rotate=90,anchor=west},
+  ymajorgrids=true,
+  grid style={dashed,slateMid!25},
+  enlarge x limits=0.09,
+  tick label style={font=\scriptsize},
+  label style={font=\scriptsize},
+  axis lines*=left
+]
+\addplot[fill=emeraldMain!85,draw=emeraldDark] coordinates {
+  (A0, 50.9) (A1, 63.7) (A2, 76.6) (A3, 88.2) (A4, 84.9) (A5, 99.8) (A6, 99.8) (A7, 99.9)
+};
+\addplot[fill=tealAccent!60,draw=slateDark] coordinates {
+  (A0, 9.5) (A1, 9.5) (A2, 20.6) (A3, 39.0) (A4, 26.7) (A5, 91.7) (A6, 91.3) (A7, 96.0)
+};
+\legend{Def.\ Recall @ 4.8\,KB, Top-1 Defining File}
+\end{axis}
+\end{tikzpicture}
+\caption{Equation~\ref{eq:score} 8-variant component ablation over the exact $N{=}968$ clipped public symbols (Rust/Go/Python/TS, repo-relative paths). Per-file 5-hit capping (\texttt{A1}) alone drives the distinct-file coverage peak (48.3\% $\rightarrow$ 61.7\%, vs.\ 57.8\% for \texttt{A7}); lexical definition scoring (\texttt{A5}) jumps recall to 99.8\% (MRR 0.954); adding path priors (\texttt{A7}) maximizes Top-1 defining-file accuracy (96.0\%, MRR 0.977).}
+\label{fig:ablation}
+\end{figure}
+
+Figure~\ref{fig:ablation} clarifies two subtleties often conflated in heuristic search tools:
+\begin{enumerate}
+  \item \textbf{Formatting + Per-File Capping Drive Breadth; Definition Scoring Drives Precision:} With repo-relative paths, switching from \texttt{rg}'s repeated-path lines (live \texttt{rg}: 45.1\%) to file-grouped 140-char lines (\texttt{A0}: 50.9\%) adds $+5.8$\,pp. Adding a 5-hit/file cap (\texttt{A1}) lifts recall to 63.7\% and achieves the \emph{peak} distinct-file coverage (61.7\% vs.\ 48.3\% for \texttt{A0} and 57.8\% for \texttt{A7})---showing that per-file capping, not salience ranking, drives file breadth. Lexical definition matching (\texttt{A5}) delivers the primary precision leap (99.8\% recall, 91.7\% Top-1, MRR 0.954), while full Eq.~\ref{eq:score} (\texttt{A7}, adding path priors over \texttt{A6}'s 91.3\% Top-1) reaches 96.0\% Top-1 and 0.977 MRR.
+  \item \textbf{Simulator vs.\ Live Binary Gap (99.9\% vs.\ 91.2\%):} The 8.7\,pp gap between simulated \texttt{A7} and live \texttt{tokgrep v1.5.0} reflects real binary behavior absent from the simplified simulator: \texttt{budget.FormatResult} reserves 80 tokens for header/overflow metadata (\texttt{softLimit = budget - 80}, $\approx$4,480\,B vs.\ 4,800\,B), dynamically tightens per-file hit caps to 3--4 when $>10$ files match (\texttt{internal/budget/format.go:258--271}), emits enclosing function tags, and applies block-comment-aware symbol parsing.
+\end{enumerate}
+
+\subsection{Byte Estimator Calibration Against Proxy BPE Tokenizers}
+Evaluating $\lceil\text{bytes}/4\rceil$ against OpenAI's \texttt{tiktoken} encoders (\texttt{cl100k\_base} and \texttt{o200k\_base}, used as standard open BPE proxies since Anthropic's Claude tokenizer is proprietary) across all $N=968$ clipped repo-relative outputs yields:
 \begin{itemize}
-  \item \textbf{Raw I/O vs.\ Agent Readiness:} Pure path/line dumpers (\texttt{find} at 12.3\,ms in W1; \texttt{rg} at 58.6\,ms in W3) finish slightly faster on unranked I/O than \toolname\ (77.5--88.5\,ms), but dump 88,708 tokens (W1) and \textbf{512,724 tokens / 2.05\,MB} (W3), exceeding the 46\,KB truncation wall while \toolname\ stays under 1,505 tokens.
-  \item \textbf{Zero-Fork MCP Speedup:} Persistent \toolname\ MCP outperforms excluded \texttt{grep} by \textbf{16.3$\times$} (W2), \textbf{22.2$\times$} (W4), and \textbf{55.9$\times$} (W5), and beats 5 sequential \texttt{rg} spawns by \textbf{3.5$\times$}.
-  \item \textbf{Ranking and 1-Turn Closure:} In W2, \texttt{rg} placed the primary declaration at line 38 vs.\ line 10 (\texttt{$\star$}) in \toolname. In W4, only \toolname\ \texttt{-s} returned a complete balanced function body in 1 turn.
+  \item \textbf{Repo-Relative \texttt{rg} Averages 3.79\,B/tok:} At 4,800\,B, repo-relative \texttt{rg} achieves \textbf{3.79\,B/tok} median under \texttt{cl100k\_base} (3.74 \texttt{o200k\_base}; mean 1,275.9 and median 1,266.0 \texttt{cl100k} tokens; 7.2\% MAPE vs.\ $\lceil\text{bytes}/4\rceil$), with 78.9\% of 4,800\,B outputs exceeding 1,200 proxy BPE tokens (max 2,077).
+  \item \textbf{Same Token Cost, +46.1\,pp Recall:} Because \toolname\ adds structured line-number spans (\texttt{Lstart-Lend$\star$ [fn]:}) and punctuation, its BPE density is slightly lower at \textbf{3.50\,B/tok} (\texttt{cl100k\_base}; 3.47 \texttt{o200k\_base}; 12.7\% MAPE), averaging \textbf{1,270.6} \texttt{cl100k} tokens (median 1,391.0; $-0.4\%$ mean tokens vs.\ \texttt{rg}). Thus \toolname\ delivers $+46.1$\,pp higher definition recall at virtually identical mean proxy BPE token cost. Because $3.50 < 4.0$, 70.4\% of clipped \texttt{{-}{-}budget 1200} outputs exceed 1,200 \texttt{cl100k} tokens (max 1,946), motivating a future $\lceil\text{bytes}/3.5\rceil$ divisor.
 \end{itemize}
 
-\subsection{Live Multi-Agent Code-Review A/B Deployment}
-We evaluated live production efficiency across parallel code-review subagents running identical audit instructions on the same model tier before and after enabling \toolname\ guidance ($n{=}4$ pure-\toolname\ vs.\ $n{=}3$ baseline \texttt{rg}/bash subagents; Table~\ref{tab:ab} and Figure~\ref{fig:ab}). Across \textbf{1,192 cumulative live telemetry events} spanning \textbf{58+ repositories} ($p_{50}=19.4$\,ms, \textbf{0/1,192} outputs $>46$\,KB vs.\ 78 raw $>46$\,KB overflows avoided, plus 36 automatic zero-hit dialect/casing recoveries), \toolname\ acts as an upfront context investor and heavy-tail clipper: at the median it invests $+0.3$\,KB over single-line \texttt{grep} (2,408\,B vs.\ 2,094\,B) to include symbol headers and 1-turn \texttt{-s} function bodies, while compressing $p_{90}$ output by \textbf{5.2$\times$} (29.2\,KB $\rightarrow$ 5.6\,KB) and clipping accidental multi-megabyte sweeps (up to 241.3\,MB raw stdout). In the code-review cohort (averaging \textbf{2.22 queries/turn}), \textbf{uncached fresh input tokens dropped by 48.4\%} and steps fell by \textbf{37.6\%}.
+\subsection{Public Reproducible \texorpdfstring{\texttt{W1--W7}}{W1-W7} Microbenchmarks vs.\ Skilled Baselines}
+Table~\ref{tab:pub_w1w7} reports warm median (IQR across 9 iterations) latency and exact proxy \texttt{cl100k\_base} BPE tokens on Apple M4 Pro from \texttt{cwd=repo} across public \texttt{gh-cli} (1,723 Go files) and \texttt{vite} (3,018 TypeScript files), including skilled baselines (\texttt{rg -l}, \texttt{rg -n -m 3}, single-process \texttt{rg -n -e}, \texttt{git grep -n -W}, and \texttt{5$\times$ sed}); \texttt{fastapi} (2,803 Python files) is published in \texttt{v150\_public\_suite.json}.
+
+\begin{table*}[t]
+\centering
+\caption{Public reproducible \texttt{W1--W7} microbenchmarks (\texttt{tokgrep v1.5.0}, repo-relative \texttt{cwd}, Apple M4 Pro, median (IQR) across 9 warm iterations / exact \texttt{cl100k\_base} proxy BPE tokens). First-run timings and \texttt{fastapi} appear in \texttt{benchmarks/public\_results/v150\_public\_suite.json}.}
+\label{tab:pub_w1w7}
+\scriptsize
+\setlength{\tabcolsep}{5.2pt}
+\begin{tabularx}{\textwidth}{@{}Xrrrr@{}}
+\toprule
+\textbf{Workload (Repo)} & \textbf{Naive (\texttt{rg}/\texttt{cat})} & \textbf{Skilled Baseline} & \textbf{\toolname\ CLI} & \textbf{\toolname\ MCP} \\
+\midrule
+\textbf{W1:} Broad Sym (\texttt{gh-cli}) & 37.3 (1.3) / 656 & \texttt{rg -m 3}: 37.1 (1.5) / \textbf{301} & 45.4 (0.8) / 434 & \textbf{27.1} (1.2) / 434 \\
+\textbf{W2:} High-Hit (\texttt{gh-cli}) & 38.1 (1.7) / 4,177 & \texttt{rg -m 3}: 37.3 (1.0) / 1,705 & 46.0 (1.3) / \textbf{1,371} & \textbf{27.4} (0.9) / \textbf{1,371} \\
+\textbf{W3:} Scope (\texttt{gh-cli}) & \xmark & \texttt{git grep -W}: 42.4 (0.8) / 9,068 & 45.3 (1.9) / \textbf{2,125} & \textbf{27.8} (1.7) / \textbf{2,125} \\
+\textbf{W4:} 5-Q Batch (\texttt{gh-cli}) & 5$\times$\texttt{rg}: 183.2 (6.4) / 2,605 & \texttt{rg -e}: 37.8 (1.5) / 2,605 & 45.1 (1.1) / \textbf{1,238} & \textbf{28.1} (1.9) / \textbf{1,238} \\
+\textbf{W5:} 5 Slices (\texttt{gh-cli}) & \texttt{cat}: 7.1 (0.8) / 17,300 & 5$\times$\texttt{sed}: 35.9 (3.2) / \textbf{1,389}$^\dagger$ & 8.3 (0.9) / 2,426 & \textbf{0.61} (0.1) / 2,426 \\
+\textbf{W6:} Outline (\texttt{gh-cli}) & \texttt{cat}: 6.3 (1.6) / 13,809 & \xmark & 7.6 (0.6) / \textbf{1,753} & \textbf{0.33} (0.1) / \textbf{1,753} \\
+\textbf{W7:} Repo Map (\texttt{gh-cli}) & \texttt{rg {-}{-}files}: \textbf{18.3} (1.6) / 14,932 & \xmark & 45.2 (2.2) / \textbf{1,435} & 27.2 (0.3) / \textbf{1,435} \\
+\midrule
+\textbf{W1:} Broad Sym (\texttt{vite}) & 61.3 (0.9) / 360 & \texttt{rg -m 3}: 62.5 (2.4) / \textbf{228} & 68.8 (1.9) / 390 & \textbf{50.9} (0.8) / 390 \\
+\textbf{W2:} High-Hit (\texttt{vite}) & 61.5 (1.9) / 3,503 & \texttt{rg -m 3}: 62.8 (1.6) / 2,081 & 70.1 (2.1) / \textbf{1,448} & \textbf{53.0} (3.3) / \textbf{1,448} \\
+\textbf{W3:} Scope (\texttt{vite}) & \xmark & \texttt{git grep -W}: 58.9 (1.2) / 22,524 & 69.2 (6.2) / \textbf{1,728} & \textbf{50.8} (1.8) / \textbf{1,728} \\
+\textbf{W4:} 5-Q Batch (\texttt{vite}) & 5$\times$\texttt{rg}: 312.1 (6.8) / 1,135 & \texttt{rg -e}: 62.7 (2.3) / 1,134 & 70.5 (2.4) / \textbf{916} & \textbf{51.5} (0.5) / \textbf{916} \\
+\textbf{W5:} 5 Slices (\texttt{vite}) & \texttt{cat}: 8.1 (1.8) / 44,031 & 5$\times$\texttt{sed}: 40.5 (2.8) / \textbf{1,629}$^\dagger$ & 8.1 (0.6) / 2,566 & \textbf{0.72} (0.2) / 2,566 \\
+\textbf{W6:} Outline (\texttt{vite}) & \texttt{cat}: 7.1 (2.1) / 13,153 & \xmark & 8.8 (0.4) / \textbf{965} & \textbf{0.97} (0.1) / \textbf{965} \\
+\textbf{W7:} Repo Map (\texttt{vite}) & \texttt{rg {-}{-}files}: \textbf{26.4} (1.0) / 37,221 & \xmark & 71.1 (3.9) / \textbf{1,508} & 53.4 (3.1) / \textbf{1,508} \\
+\bottomrule
+\end{tabularx}
+\begin{flushleft}
+\footnotesize{$^\dagger$Unnumbered \texttt{5$\times$ sed -n 1,40p} emits 36\%--45\% fewer BPE tokens than line-numbered \texttt{tokgrep slice} (which adds explicit line numbers and headers, cutting full-file \texttt{cat} by 86.0\%--97.8\% across all 3 repos) while incurring 5 process spawns vs.\ 1 in-process MCP call. On paths-only \texttt{rg -l}, W1 emits 40 BPE tok on \texttt{gh-cli} (37.5\,ms) and 85 on \texttt{vite} (61.4\,ms).}
+\end{flushleft}
+\end{table*}
+
+With repo-relative paths, Table~\ref{tab:pub_w1w7} sharply delineates where \toolname\ wins vs.\ where skilled \texttt{rg} suffices across all three public repos (\texttt{gh-cli}, \texttt{vite}, \texttt{fastapi}): \toolname\ cuts proxy \texttt{cl100k\_base} tokens by \textbf{66.9\%--92.3\%} vs.\ \texttt{git grep -W} (W3), \textbf{19.2\%--52.5\%} vs.\ single-process \texttt{rg -e} (W4), \textbf{37.1\%--67.2\%} vs.\ naive \texttt{rg} on high-hit W2 (\textbf{19.6\%--30.4\%} vs.\ skilled \texttt{rg -m 3} on \texttt{gh-cli}/\texttt{vite}, vs.\ $+18.7\%$ on \texttt{fastapi} where \texttt{rg -m 3} stayed under 1,100 tokens), \textbf{87.3\%--92.7\%} vs.\ \texttt{cat} on W6, and \textbf{90.4\%--95.9\%} vs.\ \texttt{rg {-}{-}files} on W7. Conversely, on moderate unclipped queries (W1), skilled \texttt{rg -m 3} emits fewer tokens than \toolname\ ($+29.1\%$ to $+71.1\%$ more for \toolname) because \texttt{rg -m 3} caps at 3 bare lines/file without headers or spans, and on W5 unnumbered \texttt{5$\times$ sed} emits fewer tokens than line-numbered \texttt{tokgrep slice} ($+57.5\%$ to $+80.8\%$ more for \toolname) by omitting line numbers and headers. On latency, persistent \toolname\ MCP beats every skilled baseline on \textbf{W1--W5} (plus naive \texttt{cat} on \textbf{W6}) across all three repos (e.g., W4: 28.1 vs.\ 37.8\,ms on \texttt{gh-cli}, 51.5 vs.\ 62.7\,ms on \texttt{vite}), whereas CLI incurs process-spawn overhead (trailing \texttt{rg} on W1/W2/W4 by 7--9\,ms) and \texttt{rg {-}{-}files} remains faster than \texttt{map} (which reads files for line counts and symbols).
+
+\section{End-to-End Agent Evaluation: 156 Controlled Trajectories and Failure Forensics}
+\label{sec:agents}
+
+To test whether single-turn retrieval improvements survive full multi-turn agent execution, we run two controlled multi-arm studies (\textbf{156 trajectories total}) inside \texttt{Claude Code 2.1.340} with identical built-in tools (\texttt{Bash}, \texttt{Read}, \texttt{Edit}, \texttt{Write}, \texttt{Glob}, \texttt{Grep} + \texttt{rg 15.0.0}), \texttt{{-}{-}strict-mcp-config}, \texttt{{-}{-}setting-sources ""}, \texttt{{-}{-}disable-slash-commands}, hermetic \texttt{PATH} excluding \texttt{tokgrep}/\texttt{agrep} in Control (0 leaks verified), fresh single-commit \texttt{git archive} sandboxes, published per-call \texttt{tokgrep\_call\_traces}, and 100\% automated non-LLM oracles.
+
+\subsection{Dual-Model \texorpdfstring{\texttt{SWE-bench\_Verified}}{SWE-bench Verified} Study (108 Runs)}
+\label{sec:swebench}
+We selected 8 preflight-verified official \texttt{SWE-bench\_Verified}~\cite{openai2024swebenchverified} tasks across four pure-Python repositories (\texttt{django}: \texttt{16938}, \texttt{16631} [1--4\,h], \texttt{17084}; \texttt{sympy}: \texttt{24661}, \texttt{24443}; \texttt{sphinx}: \texttt{11445}, \texttt{10673}; \texttt{pylint}: \texttt{6386}), including 4 multi-file fixes and 4 tasks with no \texttt{.py} path in the prompt. First, we ran 72 strictly interleaved \texttt{AB}/\texttt{BA} Control vs.\ \toolname\ MCP runs (\texttt{claude-sonnet-5-5}: $8\times 3\times 2 = 48$; \texttt{claude-opus-5-5} repo-stratified 4-task subset: $4\times 3\times 2 = 24$; \texttt{{-}{-}effort medium}). Second, to isolate the MCP schema overhead discovered in Wave~1, we appended a post-hoc 36-run \toolname\ CLI arm (\texttt{mcpServers:\{\}}, \texttt{order} \texttt{ABC}/\texttt{BAC}, Turn-1 cache read shifted $+9$ tokens between waves); because the CLI wave ran sequentially rather than Latin-square interleaved, we treat \emph{all} CLI-vs.-Control deltas as observational.
+
+Because 36 paired triplets span only 8 unique tasks (with 4 reused across models), Table~\ref{tab:swebench} reports \textbf{both} replicate-level tie-corrected Wilcoxon $p$-values ($n=36$) and \textbf{task-clustered} Wilcoxon $p$-values aggregating within each unique task ($N=8$ pooled/Sonnet, $N=4$ Opus), using Claude Code's reported \texttt{total\_cost\_usd} (matching 40:1 rates within $<5{\times}10^{-7}$ USD rounding in the 6-decimal JSON).
+
+\begin{table*}[t]
+\centering
+\caption{3-arm \texttt{SWE-bench\_Verified} evaluation (108 runs: 72 interleaved Control/MCP + 36 post-hoc CLI; 24 Sonnet~5.5 + 12 Opus~5.5 triplets; identical 6 tools, 0 leaks, official \texttt{test\_patch} oracles). Each cell shows paired aggregate $\Delta\%$ with nominal uncorrected replicate / \textbf{task-clustered} two-sided Wilcoxon $p$-values (exact McNemar $p$ for resolve). Adverse nominal shifts are bolded alongside gains.}
+\label{tab:swebench}
+\scriptsize
+\setlength{\tabcolsep}{1.8pt}
+\begin{tabularx}{\textwidth}{@{}Xlrrrrrrr@{}}
+\toprule
+\textbf{Comparison} & \textbf{Res.\ (McN)} & \textbf{T1 Sch.} & \textbf{Total Ctx} & \textbf{Actual USD} & \textbf{Wall s} & \textbf{API s} & \textbf{Out Tok} & \textbf{Tool KB} \\
+\midrule
+\textbf{CLI vs.\ Ctrl (36p/8t)} & 94.4$\rightarrow$91.7 ($1.0$) & $+194$ & $+2.9\%$ {\tiny(.37/.31)} & $+0.2\%$ {\tiny(.75/.74)} & $-2.0\%$ {\tiny(.19/.95)} & $-12.7\%$ {\tiny(.027/.11)} & $\mathbf{-13.2\%}$ {\tiny(.006/\textbf{.039})} & $+19.2\%$ {\tiny(\textbf{.026}/.20)} \\
+\quad Sonnet 5.5 (24p/8t) & 91.7$\rightarrow$87.5 ($1.0$) & $+194$ & $+3.9\%$ {\tiny(.20/.25)} & $-3.6\%$ {\tiny(.56/.95)} & $-13.5\%$ {\tiny(.27/1.0)} & $-12.5\%$ {\tiny(.028/.078)} & $\mathbf{-19.1\%}$ {\tiny(.003/\textbf{.023})} & $+20.1\%$ {\tiny(\textbf{.026}/.20)} \\
+\quad Opus 5.5 (12p/4t) & 100$\rightarrow$100 ($1.0$) & $+194$ & $+1.6\%$ {\tiny(.97/.88)} & $+3.2\%$ {\tiny(.79/.63)} & $+14.5\%$ {\tiny(.52/.88)} & $-12.9\%$ {\tiny(.39/.63)} & $-4.5\%$ {\tiny(.73/.88)} & $+17.5\%$ {\tiny(.57/.13)} \\
+\midrule
+\textbf{MCP vs.\ Ctrl (36p/8t)} & 94.4$\rightarrow$88.9 ($.69$) & $+2{,}005$/6 & $+6.9\%$ {\tiny(.067/.31)} & $+0.9\%$ {\tiny(.67/.84)} & $-16.5\%$ {\tiny(.48/.20)} & $-9.6\%$ {\tiny(.24/.46)} & $-7.4\%$ {\tiny(.22/.46)} & $-10.4\%$ {\tiny(.80/.95)} \\
+\quad Sonnet 5.5 (24p/8t) & 91.7$\rightarrow$83.3 ($.69$) & $+2{,}005$ & $+4.1\%$ {\tiny(.095/.20)} & $-8.7\%$ {\tiny(.32/.74)} & $-24.0\%$ {\tiny(.50/.25)} & $-13.6\%$ {\tiny(.036/.11)} & $-15.3\%$ {\tiny(.015/.11)} & $-16.8\%$ {\tiny(.56/.64)} \\
+\quad Opus 5.5 (12p/4t) & 100$\rightarrow$100 ($1.0$) & $+2{,}006$ & $+10.6\%$ {\tiny(.38/.63)} & $+8.4\%$ {\tiny(.18/.25)} & $-5.7\%$ {\tiny(.73/1.0)} & $-5.3\%$ {\tiny(1.0/1.0)} & $+4.2\%$ {\tiny(.47/.88)} & $+1.7\%$ {\tiny(.79/.88)} \\
+\midrule
+\textbf{CLI vs.\ MCP (36p/8t)} & 88.9$\rightarrow$91.7 ($1.0$) & $-1{,}811$/2 & $-3.7\%$ {\tiny(.25/.74)} & $-0.7\%$ {\tiny(.74/.64)} & $+17.4\%$ {\tiny(.10/.11)} & $-3.4\%$ {\tiny(.23/.55)} & $-6.3\%$ {\tiny(.054/.20)} & $\mathbf{+33.1\%}$ {\tiny(.0002/\textbf{.008})} \\
+\bottomrule
+\end{tabularx}
+\begin{flushleft}
+\footnotesize{Sole Turn-1 cold-cache miss across all 108 runs: \texttt{opus django-16938 r2 tokgrep} (\texttt{turn1\_cache\_read=0}); subtracting its verified \$0.0537 cold static-prefix surcharge shifts Opus MCP vs.\ Ctrl cost from $+8.4\%$ to $+5.5\%$ ($p=.38/.63$) and pooled MCP vs.\ Ctrl from $+0.9\%$ to $-0.8\%$ ($p=.99/.84$). Note multiplicity across 7 endpoints: neither output-token ($p=.039$) nor latency deltas survive Holm correction, and CLI wall time was slower in 23/36 pairs (paired median $+15.4\%$; Sonnet CLI vs.\ MCP $+13.9\%$, nominal task $p=.039$).}
+\end{flushleft}
+\end{table*}
+
+Four candid conclusions emerge from Table~\ref{tab:swebench}:
+\begin{enumerate}
+  \item \textbf{Null End-to-End Cost/Context Effect on Short, Familiar Fixes:} These 2022--2023 tasks are near ceiling (94.4\% Control resolve; 100\% on Opus across all 3 arms) with narrow exploration: Control had a \emph{median} of 5.5 API requests and 4.9\,KiB of tool output (\emph{mean} 6.39 requests and 7.78\,KiB), and 3/12 Opus MCP runs called \toolname\ 0 times. Neither CLI ($+2.9\%$ ctx, $+0.2\%$ USD, task-clustered cost CI $[-8.2\%, +8.3\%]$) nor MCP ($+6.9\%$ ctx, $+0.9\%$ USD) significantly changed resolve rate, total context, or billed cost. On \texttt{pylint-6386}, Sonnet~5.5 Control solved 3/3 whereas MCP solved 0/3 (searching the quoted literal \texttt{"verbose"}, missing \texttt{"--verbose"} in \texttt{utils.py}) and CLI solved 1/3 (1/6 combined); conversely, on hard \texttt{django-16631}, MCP solved 3/3 and CLI 2/3 vs.\ Control 1/3.
+  \item \textbf{Post-Hoc CLI Output-Token Reduction vs.\ Higher Tool Payload and Tool-Mix Confound:} Under task-clustered inference ($N=8$), post-hoc \toolname\ CLI reduced output tokens by 13.2\% (nominal task $p=0.039$, CI $[-19.5\%, -5.5\%]$; Sonnet $-19.1\%$, nominal task $p=0.023$, 7/8 tasks; neither survives Holm correction across 7 endpoints), with replicate-level API time $-12.7\%$ ($p=0.027$, task $p=0.11$). However, two confounds qualify this result: CLI ran as a post-hoc wave, and it shifted the overall tool mix away from built-in editors/readers (\texttt{0 Read}, \texttt{0 Grep}, \texttt{12 Edit}, \texttt{199 Bash} vs.\ Control's \texttt{35 Read}, \texttt{35 Grep}, \texttt{24 Edit}, \texttt{142 Bash}). Simultaneously, CLI \emph{increased} tool payload bytes relative to MCP ($+33.1\%$, task $p=0.0078$, 0/8 tasks lower; $+19.2\%$ vs.\ Control, rep $p=0.026$, task $p=0.20$) via eager \texttt{tokgrep -s} and \texttt{slice} calls over Bash, raising CLI wall time over MCP on Sonnet ($+13.9\%$, nominal task $p=0.039$).
+  \item \textbf{Exact MCP Schema Tax Measurement:} Turn-1 static prompt+schema medians were 8,425 / 8,619 / 10,430 tokens on Sonnet (8,747 / 8,941 / 10,753 on Opus) for Control / CLI / MCP, isolating a fixed $+1{,}811$--$1{,}812$ tok/turn MCP schema tax ($+194$ for the 2-sentence CLI policy). Consistent with Eq.~\ref{eq:tok_be}--\ref{eq:cost_be}, on Sonnet MCP this raised cached context $+4.1\%$ while trimming billed cost $-8.7\%$ ($p=0.32/0.74$) because cached schema reads cost $1/40$th of avoided payload writes.
+  \item \textbf{Nuance on High-Exploration \texttt{sphinx-10673} ($n=3$):} On the single task with substantial Control exploration (28.8\,KiB mean payload, 10.3 requests), \toolname\ CLI resolved 3/3 while trimming context $-23.9\%$ ($n=3$, $p=0.25$). \toolname\ MCP showed $-31.9\%$ context and $-28.0\%$ cost ($p=0.25$), but resolved only \textbf{2/3} vs.\ Control's 3/3 (its failed run ended after 7 requests), confounding efficiency with early termination.
+\end{enumerate}
+
+\subsection{4-Arm Public OSS Codebase Audits (48 Runs): Live Caller Drop and Budget-Knob Intervention}
+\label{sec:oss_audits}
+To evaluate multi-symbol exploration on recent 2026 commits across four languages (\texttt{ripgrep}, \texttt{gh-cli}, \texttt{fastapi}, \texttt{vite}), we ran a Latin-square (\texttt{ABC}/\texttt{BCA}/\texttt{CAB}) 3-arm study on \texttt{claude-sonnet-5-5} ($4\times 3\times 3 = 36$ runs, \texttt{benchmarks/bench\_oss\_exploration.py}), followed sequentially by a non-randomized 12-run 4th intervention arm (\textbf{MCP-4K}: identical MCP setup with server-side ceiling \texttt{TOKGREP\_MCP\_MAX\_BUDGET=4000}, totaling 48 runs). Each task asks for primary definitions (file + line $\pm$3) and $\ge$3 distinct non-test caller files for 6--8 crowded symbols ($\ge$15 hits, $\ge$5 non-test caller files), graded 100\% deterministically against programmatic \texttt{rg}/source ground truth (Table~\ref{tab:oss_audit} and Figure~\ref{fig:3arm}; Turn-1 prompt sizes: $+171$ CLI, $+1{,}985$ MCP).
+
+\begin{table*}[t]
+\centering
+\caption{4-arm public OSS multi-symbol audits (48 runs on \texttt{claude-sonnet-5-5}: 36 Latin-square Control/CLI/MCP + 12 post-hoc server-capped \texttt{MCP-4K} [\texttt{TOKGREP\_MCP\_MAX\_BUDGET=4000}], 0 Control leaks, deterministic ground truth). Top: pooled 12-pair means and aggregate $\Delta\%$ vs.\ Control with \textbf{uncorrected replicate-level} two-sided Wilcoxon $p$ across 4 repos (28 tests; repo-clustered $N{=}4$ has a discrete floor $p{=}0.125$). Bottom: per-repo means (3 reps) showing 4/4 directional consistency plus \texttt{gh-cli} 12K-token inflation and 4K clamping.}
+\label{tab:oss_audit}
+\scriptsize
+\setlength{\tabcolsep}{1.8pt}
+\begin{tabularx}{\textwidth}{@{}Xrrrrr@{}}
+\toprule
+\textbf{Pooled Metric (12p / 4 repos)} & \textbf{Control} & \textbf{CLI ($\Delta$, rep $p$)} & \textbf{MCP Uncap ($\Delta$, rep $p$)} & \textbf{MCP-4K ($\Delta$, rep $p$)} & \textbf{CLI vs.\ Uncap} \\
+\midrule
+Composite Accuracy (\%) & \textbf{94.3} & 93.2 ($-1.2\%$, $.64$) & 92.2 ($-2.2\%$, $.063$) & 92.1 ($-2.3\%$, $.10$) & $+1.1\%$ ($.64$) \\
+\quad Definition File Acc.\ (\%) & \textbf{92.7} & 92.4 ($-0.4\%$, $1.0$) & 92.4 ($-0.4\%$, $1.0$) & 91.3 ($-1.5\%$, $.75$) & $0.0\%$ ($1.0$) \\
+\quad \textbf{Caller Acc.\ (\%)} & \textbf{97.3} & 94.8 ($-2.6\%$, $.28$) & \textbf{91.9} ($\mathbf{-5.6\%}$, \textbf{$.014$}) & 93.5 ($-3.9\%$, $.094$) & $+3.2\%$ ($.20$) \\
+Tool Payload (KiB) & 12.3 & \textbf{11.6} ($-5.7\%$, $.34$) & 19.6 ($+59.4\%$, $.62$) & 16.4 ($\mathbf{+33.2\%}$, \textbf{$.034$}) & $-40.9\%$ ($.11$) \\
+Total Context (K tok) & \textbf{116.3} & 125.2 ($+7.7\%$, $.42$) & 172.0 ($\mathbf{+47.9\%}$, \textbf{$.016$}) & 162.0 ($\mathbf{+39.3\%}$, \textbf{$.009$}) & $\mathbf{-27.2\%}$ (\textbf{$.021$}) \\
+Actual Billed Cost (USD) & \textbf{\$0.108} & \$0.109 ($+1.0\%$, $.85$) & \$0.132 ($+22.3\%$, $.092$) & \$0.125 ($\mathbf{+16.2\%}$, \textbf{$.027$}) & $\mathbf{-17.4\%}$ (\textbf{$.016$}) \\
+Wall Time (s) & \textbf{36.2} & 37.8 ($+4.3\%$, $.97$) & 39.1 ($+7.9\%$, $.38$) & 40.7 ($+12.3\%$, $.092$) & $-3.4\%$ ($.34$) \\
+\midrule
+\textbf{Repo (Acc/Call/Ctx/USD)} & \textbf{Control} & \textbf{\toolname\ CLI} & \textbf{MCP Uncapped} & \textbf{MCP-4K Capped} & \textbf{KiB (C/CLI/M/4K)} \\
+\midrule
+\texttt{ripgrep} (Rust, 8) & 97.7/93.1/116K/\$.120 & 95.8/87.5/\textbf{109K}/\textbf{\$.112} & 97.2/91.7/117K/\$.116 & 97.2/91.7/115K/\$.117 & 13.5/\textbf{11.9}/13.0/16.2 \\
+\texttt{gh-cli} (Go, 8) & 80.6/\textbf{100}/\textbf{185K}/\textbf{\$.145} & 80.6/91.7/203K/\$.154 & 78.7/86.1/366K/\$.230 & 75.9/86.1/282K/\$.191 & 17.9/\textbf{17.1}/47.9/29.1 \\
+\texttt{fastapi} (Py, 6) & 98.8/96.3/\textbf{108K}/\textbf{\$.100} & 96.3/\textbf{100}/127K/\textbf{\$.100} & 93.8/92.6/134K/\$.108 & 95.1/96.3/174K/\$.118 & 12.6/12.9/\textbf{10.6}/14.2 \\
+\texttt{vite} (TS, 8) & 100/100/\textbf{57K}/\textbf{\$.067} & 100/100/62K/\$.068 & 99.1/97.2/72K/\$.074 & 100/100/77K/\$.074 & 5.2/\textbf{4.5}/7.1/6.1 \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth,
+  height=4.9cm,
+  ybar=3.2pt,
+  bar width=6pt,
+  symbolic x coords={SAPI,SOut,SCtx,OCtx,OCost,OKB},
+  xtick=data,
+  xticklabels={
+    \shortstack{SWE\\API\,s},
+    \shortstack{SWE\\Out},
+    \shortstack{SWE\\Ctx},
+    \shortstack{OSS\\Ctx},
+    \shortstack{OSS\\USD},
+    \shortstack{OSS\\KB}
+  },
+  ymin=-38,
+  ymax=82,
+  ytick={-20,0,20,40,60},
+  ylabel={$\Delta$ vs.\ Control (\%)},
+  legend style={at={(0.5,1.03)},anchor=south,legend columns=3,draw=none,font=\tiny,/tikz/every even column/.append style={column sep=4pt}},
+  visualization depends on={y \as \rawy},
+  nodes near coords={\pgfmathprintnumber[fixed,precision=1,fixed zerofill]{\pgfplotspointmeta}},
+  every node near coord/.append style={
+    font=\tiny,
+    rotate=90,
+    /utils/exec={%
+      \pgfmathparse{\rawy<0 ? 1 : 0}%
+      \ifnum\pgfmathresult=1
+        \pgfkeysalso{anchor=east}%
+      \else
+        \pgfkeysalso{anchor=west}%
+      \fi
+    }
+  },
+  ymajorgrids=true,
+  grid style={dashed,slateMid!25},
+  enlarge x limits=0.12,
+  tick label style={font=\scriptsize},
+  label style={font=\scriptsize},
+  axis lines*=left
+]
+\addplot[fill=emeraldMain!85,draw=emeraldDark] coordinates {
+  (SAPI, -12.7) (SOut, -13.2) (SCtx, 2.9) (OCtx, 7.7) (OCost, 1.0) (OKB, -5.7)
+};
+\addplot[fill=amberWarn!85,draw=amberWarn] coordinates {
+  (SAPI, -9.6) (SOut, -7.4) (SCtx, 6.9) (OCtx, 47.9) (OCost, 22.3) (OKB, 59.4)
+};
+\addplot[fill=tealAccent!70,draw=slateDark] coordinates {
+  (OCtx, 39.3) (OCost, 16.2) (OKB, 33.2)
+};
+\draw[slateDark,thin] (axis cs:SAPI,0) -- (axis cs:OKB,0);
+\legend{\toolname\ CLI, MCP Uncapped, MCP-4K (OSS)}
+\end{axis}
+\end{tikzpicture}
+\caption{Pooled paired aggregate $\Delta\%$ vs.\ Control across all 156 trajectories (108 SWE-bench + 48 public OSS; lower is better). Post-hoc zero-schema CLI stays near Control cost/context while trimming SWE-bench output tokens ($-13.2\%$, nominal task $p{=}0.039$) and outperforming uncapped MCP in 4/4 OSS repos (pooled $-27.2\%$ ctx, $-17.4\%$ cost, replicate $p{=}0.021/0.016$). Post-hoc \texttt{MCP-4K} reduced pooled payload/context non-significantly vs.\ uncapped MCP ($-5.8\%$ ctx, $p{=}0.85$) and still trailed CLI.}
+\label{fig:3arm}
+\end{figure}
+
+Table~\ref{tab:oss_audit} and the published \texttt{tokgrep\_call\_traces} uncover two critical agent-systems failure modes (note that all Table~\ref{tab:oss_audit} $p$-values are uncorrected replicate-level tests across $n{=}12$ runs sharing 4 fixed repo prompts; repo-clustered $N{=}4$ has a discrete two-sided floor of $p{=}0.125$, so we report both replicate $p$ and 4/4 repo directional consistency):
+\begin{enumerate}
+  \item \textbf{Live Caller-Recall Drop Under Uncapped MCP ($-5.6\%$, 4/4 Repos, Replicate $p=0.014$):} Mirroring Table~\ref{tab:pub_recall}'s static breadth tradeoff against \texttt{rg -m 3}, live uncapped MCP lowered \texttt{caller\_acc} in all 4/4 repos (97.3\% $\rightarrow$ 91.9\%, worse in 9/10 untied pairs, uncorrected replicate $p=0.014$; \texttt{gh-cli} 100\% $\rightarrow$ 86.1\%). Because sanitized traces record tool metadata and byte sizes rather than raw shell command strings, we infer that definition-prioritized compact packing reduced follow-up caller checks (Control's built-in \texttt{Grep} + shell pipes already averaged 12.3\,KiB). \toolname\ CLI showed smaller, non-significant accuracy differences ($-2.6\%$ caller acc, $p=0.28$; $-1.2\%$ composite, $p=0.64$)---though CLI treatment adherence was light (exactly 1 \toolname\ call per run across all 12 runs, 12 of 94 total Bash calls, with all three \texttt{vite} CLI calls returning 139\,B).
+  \item \textbf{Pervasive Budget-Knob Inflation (17/24 MCP Runs) and Post-Hoc 4K-Cap Intervention:} Inspecting \texttt{tokgrep\_call\_traces} reveals that budget inflation was not isolated to \texttt{gh-cli}: Sonnet~5.5 explicitly requested \texttt{budget\_tokens}$\ge$6,000 in \textbf{17/24 MCP runs across all 4 repos} (6/6 \texttt{vite}, 5/6 \texttt{gh-cli}, 3/6 \texttt{ripgrep}, 3/6 \texttt{fastapi}), including \texttt{12,000} on 2/3 uncapped \texttt{gh-cli} runs (\texttt{r1}: 48,283\,B; \texttt{r3}: 48,290\,B; vs.\ \texttt{r2} default: 4,706\,B), all 3/3 capped \texttt{gh-cli} runs (5/6 total), and 1 capped \texttt{ripgrep} run. Uncapped MCP thus inflated \texttt{gh-cli} context by $+97.8\%$ ($n{=}3$, $p{=}0.25$) and drove the pooled 4-repo regression ($+47.9\%$ ctx, rep $p{=}0.016$; CLI beat uncapped MCP in 4/4 repos, 11/12 pairs, pooled $-27.2\%$ ctx [$p{=}0.021$] and $-17.4\%$ cost [$p{=}0.016$]). In our post-hoc \textbf{\texttt{MCP-4K}} arm (\texttt{TOKGREP\_MCP\_MAX\_BUDGET=4000}), clamping capped \texttt{gh-cli} responses to 15.9--16.0\,KiB (16.2--16.3\,KB, 3.0$\times$ smaller), reducing \texttt{gh-cli} mean context $-22.9\%$ ($n{=}3$, $p{=}0.75$) and cost $-16.9\%$ ($p{=}0.50$). Pooled across all 4 repos, however, \texttt{MCP-4K} vs.\ uncapped MCP was null ($-5.8\%$ ctx, $p{=}0.85$; $-5.0\%$ cost, $p{=}1.0$; outside \texttt{gh-cli}, \texttt{MCP-4K} used $+13.7\%$ more context), and \texttt{MCP-4K} still trailed Control ($+39.3\%$ ctx, rep $p{=}0.009$; $+16.2\%$ cost, rep $p{=}0.027$) because 15.9--16.0\,KiB remained 3.7$\times$ CLI's default 4.3\,KiB (4.4\,KB) alongside the $+1.8$K schema tax. These observations suggest omitting caller-inflatable budget knobs from MCP schemas (or testing tighter 1,200--2,000 caps, left for future work).
+\end{enumerate}
+
+\subsection{Longitudinal Production Telemetry and Supplementary Traces}
+Across 11 active logged days (\texttt{v1.0--v1.5}, one workstation; Table~\ref{tab:longitudinal}), anonymized deduplicated logs recorded 3,676 invocations across 364 workspace hashes (1,578 MCP, 2,098 CLI). \textbf{0 outputs exceeded 45\,KiB} (avoiding 314 counterfactual raw overflows), $p_{90}$ payload compressed 6.6$\times$ (36.9 $\rightarrow$ 5.6\,KB), and net capped compression reached \textbf{66.8\%} (5.24M net capped tokens saved at $\lceil\text{bytes}/4\rceil$) at 12.8\,ms $p_{50}$ ($p_{90}=104.5$\,ms, $p_{99}=1{,}031$\,ms). Four negative signals also surfaced: (1)~39.1\% (1,437/3,676) of calls expanded bytes vs.\ raw grep (90.8\% of \texttt{scope} calls, by design); (2)~in a trailing-24\,h audit (85 Antigravity sessions, excluding 233 remote/pipe greps), follow-up reads occurred after 68.0\% of non-scope \toolname\ and 54.5\% of \texttt{scope} calls vs.\ 44.4\% for quick raw shell checks (selection bias toward deeper edits); (3)~zero-hit recovery triggered on 106/212 empty queries (50.0\%) without measuring downstream precision; and (4)~151 transcripts surfaced 30 CLI/MCP argument mismatches that directly drove \texttt{v1.5.0}'s fail-closed alias layer.
 
 \begin{table}[t]
 \centering
-\caption{Live production A/B across multi-file code-review subagents.}
-\label{tab:ab}
-\setlength{\tabcolsep}{3.5pt}
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{@{}lrrr@{}}
+\caption{11-day longitudinal production telemetry (\texttt{v1.0--v1.5}, one developer workstation, \texttt{latest.json} snapshot).}
+\label{tab:longitudinal}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\columnwidth}{@{}Xr@{}}
 \toprule
-\textbf{Per-Subagent Metric} & \textbf{Raw \texttt{rg}/Bash ($n{=}3$)} & \textbf{\toolname\ ($n{=}4$)} & \textbf{Change} \\
+\textbf{Production Telemetry Metric} & \textbf{Measured Value} \\
 \midrule
-Avg.\ steps to completion & 107.0 & \textbf{66.8} & \textbf{$-37.6\%$} \\
-Avg.\ truncation events & 5.3 & \textbf{0.8} & \textbf{$-84.9\%$} \\
-Avg.\ fresh \texttt{input\_tokens} & 554,071 & \textbf{286,048} & \textbf{$-48.4\%$} \\
-Avg.\ total context tokens & 4,176,411 & \textbf{3,175,851} & \textbf{$-24.0\%$} \\
+Deduplicated calls (MCP / CLI) & \textbf{3,676} (1,578 / 2,098) \\
+Unique workspace hashes & \textbf{364} \\
+Latency ($p_{50}$ / cmp / $p_{90}$ / $p_{99}$) & 12.8 / 18.0 / 104.5 / 1,031\,ms \\
+$>45$\,KiB raw $\rightarrow$ emitted & \textbf{314 $\rightarrow$ 0 (0.0\%)} \\
+$p_{90}$ raw $\rightarrow$ emitted & 36.9 $\rightarrow$ \textbf{5.6\,KB (6.6$\times$)} \\
+Net savings ($\lceil\text{B}/4\rceil$, gross / ovh) & \textbf{66.8\%}: \textbf{5.24M} (5.66 / 0.42M) \\
+Calls expanding bytes vs.\ raw & \textbf{1,437 / 3,676 (39.1\%)} \\
+Zero-hit recovery triggers & 106 / 212 (50.0\%) \\
 \bottomrule
-\end{tabular}%
-}
+\end{tabularx}
 \end{table}
 
-\subsection{Blackboxed Sandboxed 1v1 Controlled Evaluation}
-To eliminate observational cohort confounds, we executed a counterbalanced, blackboxed 1v1 evaluation comparing the identical frontier model and CLI harness (with full native ripgrep \texttt{Grep}/\texttt{Glob}/\texttt{Read}/\texttt{Bash} enabled in Control, and \toolname\ + \texttt{agrep} strictly absent from \texttt{PATH} and MCP config) across byte-identical frozen sandboxes of both Repository~A (Swift, 439 files) and Repository~B (TypeScript/Python monorepo, 3,417 files / 635K LOC). Every artifact was graded by automated hidden ground-truth regression suites and anonymized blinded judges:
-\begin{itemize}
-  \item \textbf{Cross-Stack Feature Implementation (Repo~B):} Both arms passed 60/60 automated checks (7/7 hidden regression tests; 98/100 vs.\ 99/100 blind judge). \toolname\ cut total context by \textbf{$-26.1\%$} (783K vs.\ 1,059K), pre-edit exploration payload by \textbf{$-59.3\%$}, eliminated Control's 26.4\,KB disk spillover, amortized MCP schema overhead by Turn~4, and cut warm-normalized API cost by \textbf{$-19.0\%$} (\$0.73 vs.\ \$0.90).
-  \item \textbf{6-Question Cross-Stack Archaeology (Repo~B, \texttt{v1.4.0}):} Adding lean MCP schemas, \texttt{Lstart-Lend$\star$} definition spans, and multi-slice \texttt{tokgrep\_scope} (\texttt{slices}) reduced built-in \texttt{Read} volume by \textbf{$-97.4\%$} (74.6\,KB $\rightarrow$ 1.9\,KB), cutting API round-trips by \textbf{$-62.1\%$} (11 vs.\ 29), total context by \textbf{$-62.1\%$} (465K vs.\ 1,227K), wall-clock latency by \textbf{$-38.9\%$} (90.9\,s vs.\ 148.7\,s), local tool I/O by \textbf{10.0$\times$} (250\,ms vs.\ 2,502\,ms), and warm-normalized cost by \textbf{$-29.4\%$} (\$0.75 vs.\ \$1.06), while raising blind factual accuracy from \textbf{95/100} (7/10 line citations) to \textbf{98/100} (10/10 line citations).
-  \item \textbf{5-Question Architecture Audit (Repo~A, Swift, \texttt{v1.4.0}):} \toolname\ achieved a perfect \textbf{100/100} blind audit score (0 errors, 10/10 citations) vs.\ Control's \textbf{95/100}, while finishing \textbf{$-20.3\%$} faster (86.6\,s vs.\ 108.6\,s), reading \textbf{$-52.5\%$} fewer bytes, and cutting warm-normalized cost by \textbf{$-14.3\%$} (\$0.53 vs.\ \$0.62).
-\end{itemize}
+Finally, in supplementary unreplicated ($n{=}1$, \texttt{v1.3--v1.4}) high-volume case studies (\texttt{T1--T3} on private 3,417-file Repo~B and 439-file Repo~A, 33--75\,KB Read/Slice payloads) and an unpaired observational pilot ($n{=}4$ vs.\ $3$ code-review subagents), \toolname\ yielded larger end-to-end context reductions ($-26\%$ to $-62\%$ on \texttt{T1--T2}, $-24.0\%$ in the pilot), though \texttt{T2 Full MCP}/\texttt{v1.4} restricted built-in tools to \texttt{Read}, \texttt{T1 Control} ran an external 200\,s \texttt{pytest}, and \texttt{T3} saw $+21.5\%$ re-read context under shell fallback. We treat those strictly as exploratory high-volume observations rather than causal benchmarks.
 
-\section{Threats to Validity and Limitations}
+\subsection{Empirical Observations and Design Prescriptions}
+Synthesizing Tables~\ref{tab:pub_recall}--\ref{tab:longitudinal} yields three evidence-backed prescriptions for coding-agent search interfaces:
+\begin{enumerate}
+  \item \textbf{Combine Per-File Capping With Definition-First Ranking:} Per-file hit capping drives breadth (61.7\% file coverage in \texttt{A1}) while lexical definition scoring + path priors lift clipped recall from 45.1\% (\texttt{rg}) / 48.1\% (\texttt{rg -m 3}) to 91.2\% (identical under strict 4,800\,B hard truncation) at virtually identical mean proxy BPE tokens (1,271 vs.\ 1,276).
+  \item \textbf{Default to Zero-Schema CLI Over Eager Multi-Tool MCP:} When a modern harness already exposes capped \texttt{Grep} + \texttt{Bash}, registering 6 eager MCP search tools incurs $+1.8$K tok/turn without beating Control on short SWE-bench fixes or 4-language OSS audits; CLI avoids the schema tax, trimmed SWE-bench output tokens ($-13.2\%$, post-hoc nominal task $p=0.039$), and beat uncapped MCP in 4/4 OSS repos ($-27.2\%$ ctx, $-17.4\%$ cost, uncorrected replicate $p=0.021/0.016$).
+  \item \textbf{Do Not Expose Unbounded Budget Knobs to LLMs:} Exposing \texttt{budget\_tokens} in MCP schemas led Sonnet~5.5 to request $\ge$6,000 tokens in 17/24 OSS MCP runs (and 12,000 on 5/6 \texttt{gh-cli} runs). A 4,000-token server cap remained too wide to beat CLI or Control; production MCP servers should either omit caller budget overrides or evaluate tighter ceilings near 1,200--2,000 tokens alongside calibrated $\lceil\text{bytes}/3.5\rceil$ accounting.
+\end{enumerate}
+
+\section{Threats to Validity and Data Availability}
 \label{sec:threats}
 \begin{itemize}
-  \item \textbf{Public Benchmark Generalization:} While our counterbalanced sandboxed 1v1 closed the frozen-patch validity gap across two private production repositories (avoiding pretraining leakage), large-$N$ evaluation across public SWE-bench Verified~\cite{jimenez2024swebench} tasks remains future work.
-  \item \textbf{Heuristic Scopes vs.\ Full ASTs:} Zero-CGO regex/brace scope extraction avoids Tree-Sitter build overhead across OSes, but pathological preprocessor macros or multi-line string literals can occasionally misalign block boundaries.
-  \item \textbf{Byte-Heuristic Budgeting:} Token budgets use $\lceil\text{bytes}/4\rceil$ for sub-millisecond packing rather than exact model-specific BPE counts.
+  \item \textbf{Single-Workstation Telemetry and Author Bias:} Corpora $\mathcal{D}_1$, $\mathcal{D}_2$, and Table~\ref{tab:longitudinal} originate from one engineer's workstation; query distributions and piping rates may not generalize across organizations.
+  \item \textbf{SWE-bench and OSS Design Limits (Clustering, Ordering, Adherence, Multiplicity):} Our 8 \texttt{SWE-bench\_Verified} tasks were hand-selected for pure-Python local verification, showed ceiling saturation (94.4\% Control resolve; 100\% Opus), lacked a prompt-only placebo arm, appended the CLI wave post-hoc (making all CLI-vs.-Control deltas observational, with a shifted \texttt{Bash}/\texttt{Read}/\texttt{Grep}/\texttt{Edit} tool mix), and tested 7 endpoints without Holm significance. In the 48-run OSS audit, 12 pairs cluster within only 4 fixed repo prompts (repo-clustered $N{=}4$ floor $p{=}0.125$; 28 uncorrected replicate tests in Table~\ref{tab:oss_audit}), \texttt{MCP-4K} ran last rather than randomized, CLI invoked \toolname\ only once per run (12/94 Bash calls), and sanitized traces omit full shell command strings. Larger randomly sampled, non-saturated benchmarks (e.g., SWE-bench Live) with full Latin-square randomization, placebo prompts, and non-Anthropic models remain necessary for causal generalization.
+  \item \textbf{Ground Truth, Proxy Tokenizers, and Ablation Simulator:} Public recall definitions use line-anchored regexes from the same lexical family as \toolname's detector (non-regex ctags/LSP ground truth would provide an independent check); \texttt{cl100k\_base}/\texttt{o200k\_base} are OpenAI BPE proxies rather than Claude's proprietary tokenizer; and Figure~\ref{fig:ablation} evaluates a Python simulator rather than binary feature flags. In OSS audits, \texttt{def\_file\_acc} and \texttt{def\_line\_acc} were identical across arms (effectively double-weighting definition accuracy in the composite), and common Go names (\texttt{Version}, \texttt{client}) lowered absolute definition scores across all arms.
+  \item \textbf{Data Availability:} Source code, \texttt{bench\_recall.py}, \texttt{bench\_public\_suite.py}, \texttt{bench\_swebench\_1v1.py}, \texttt{bench\_oss\_exploration.py}, all public JSON artifacts including sanitized \texttt{tokgrep\_call\_traces} (\texttt{benchmarks/public\_results/}; \texttt{oss\_exploration\_v150\_3arm.json} retains its original filename while storing all 4 arms / 48 runs), and anonymized telemetry snapshots are MIT-licensed at \url{https://github.com/Kasempiternal/tokgrep}. Private Repos~A/B and raw developer transcripts cannot be redistributed.
 \end{itemize}
 
 \section{Related Work}
 \label{sec:related}
-\paragraph{Agent-Computer Interfaces and Retrieval Cost Studies.}
-Yang et al.~\cite{yang2024sweagent} established that bounded ACI wrappers outperform raw shell primitives on SWE-bench~\cite{jimenez2024swebench}. Recent 2026 empirical studies reinforce our telemetry: Hu et al.~\cite{hu2026cost} document cost-inefficient retrieval loops in 79\%--98\% of coding tasks, Wang et al.~\cite{wang2026greprag} classify lexical retrieval breakdowns into coarse-retrieval and re-ranking failures (\texttt{GrepRAG}), and Chen et al.~\cite{chen2026codegrep} train a 14B GRPO retrieval agent (\texttt{CodeGrep}) cutting tokens by 19\% and rounds by 15\%. \toolname\ addresses the same bottlenecks deterministically at the tool boundary with zero model hosting or training cost.
+\paragraph{ACIs and Retrieval Cost Analysis.}
+Yang et al.~\cite{yang2024sweagent} showed that bounded ACI wrappers outperform raw shell primitives on SWE-bench~\cite{jimenez2024swebench}. Hu et al.~\cite{hu2026cost} document redundant retrieval in 79\%--98\% of tasks (up to 22.75\% of cost) while showing that structure-aware retrieval can raise cost by up to 28.14\% when tool overhead or extra turns dominate---directly echoed by our MCP Schema Tax and Budget-Knob Self-Sabotage findings. \texttt{GrepRAG}~\cite{wang2026greprag} improves lexical retrieval via identifier-weighted re-ranking of \texttt{rg} output, complementing \toolname's definition-first salience packing. \texttt{CodeGrep}~\cite{chen2026codegrep} trains a 14B GRPO retriever cutting tokens by 19\% and rounds by 15\% on a 30B OpenHands baseline; \toolname\ operates deterministically with zero model hosting.
 
-\paragraph{Code Search Tools and Repository Maps.}
-Wu and Manber's classic 1992 \texttt{agrep}~\cite{wu1992agrep} pioneered bit-parallel approximate string matching; whereas \texttt{agrep} targets edit-distance matching, \toolname\ addresses bounded-context token packing and agent dialect recovery. Modern systems either prioritize raw regex throughput (\texttt{ripgrep}~\cite{gallant2016ripgrep}; note naive \texttt{rg | head} pipes truncate in unranked path order without syntactic closure), AST rewriting (\texttt{ast-grep}), pre-built code graphs and PageRank repository maps (Aider~\cite{gauthier2024aider}, Agentless~\cite{xia2024agentless}, RepoGraph~\cite{ouyang2025repograph}, LocAgent~\cite{chen2025locagent}), or stateful LSP/embedding daemons (\texttt{Serena}, \texttt{mgrep}). As summarized in Table~\ref{tab:compare}, \toolname\ uniquely combines zero-index cold start, bounded token packing, 1-turn enclosing scope, dialect recovery, and MCP serving~\cite{anthropic2024mcp} in a single static binary.
-
-\paragraph{Programmatic Tool Orchestration (``Code Mode'').}
-Cloudflare~\cite{varda2025codemode}, Indent~\cite{segaran2026indent}, and Claude Code's experimental \texttt{REPL}~\cite{anthropic2026codemode} replace per-endpoint MCP schemas and sequential tool turns with LLM-authored JavaScript/TypeScript scripts executed in sandboxes. While Code Mode effectively compresses $600+$ SaaS API schemas and cross-tool joins, it incurs script-generation output tokens and sandbox overhead on small toolsets while leaving local code retrieval unsolved: canonical Code Mode workflows still invoke unranked \texttt{rg -l "..." | split("\textbackslash n")[0]}~\cite{anthropic2026codemode}, suffering lexicographical selection bias, missing syntactic scope, and zero dialect recovery. \toolname\ operates orthogonally at the retrieval primitive layer---serving either as a compact 6-tool MCP/CLI interface or as a ranked primitive called inside Code Mode scripts.
+\paragraph{Code Search, Repository Maps, and Code Mode.}
+Wu and Manber's 1992 \texttt{agrep}~\cite{wu1992agrep} introduced bit-parallel approximate string matching (unrelated to \toolname's early working alias). Existing utilities trade off raw speed (\texttt{ripgrep}~\cite{gallant2016ripgrep}), tag/AST matching (Universal Ctags~\cite{ctags}, \texttt{ast-grep}~\cite{astgrep}), pre-built graphs and maps (Aider~\cite{gauthier2024aider}, Agentless~\cite{xia2024agentless}, RepoGraph~\cite{ouyang2025repograph}, LocAgent~\cite{chen2025locagent}), or stateful daemons (\texttt{Serena}~\cite{serena2025}, \texttt{mgrep}~\cite{mgrep2025}). Programmatic tool orchestration (``Code Mode''~\cite{varda2025codemode,segaran2026indent,anthropic2026codemode}) compresses multi-service MCP catalogues via sandboxed scripts; our empirical measurement of the $+1.8$K tok/turn MCP schema tax quantitatively motivates CLI and Code-Mode invocation over eager multi-tool MCP registration~\cite{anthropic2024mcp}.
 
 \section{Conclusion}
-POSIX search tools expose an unbudgeted, dialect-fragile interface poorly matched to autoregressive coding agents. Through an empirical audit of 315,624 tool calls and 2.665B context tokens, we quantified how silent truncation, Search-to-Read amplification, and 38.5-turn context compounding inflate token cost. By unifying salience-based token budgeting, 1-turn scope extraction, POSIX/casing recovery, and zero-fork MCP serving in \toolname, developers can eliminate truncation blind spots and cut uncached code-review token consumption by nearly half with zero external dependencies across macOS, Linux, and Windows.
+Unbounded POSIX search utilities misalign with prompt-cached coding agents: tail clipping hides definitions, unnumbered slices induce citation drift, and multi-turn queries compound context cost. Across four public languages ($N=968$ clipped \texttt{rg}-visible symbols with repo-relative paths), \toolname\ \texttt{v1.5.0} lifts primary-definition recall from 45.1\% (\texttt{rg}) and 48.1\% (skilled \texttt{rg -m 3}) to 91.2\%---identical under a strict 4,800\,B hard cap ($p=1.4\times10^{-106}$) at equal mean proxy BPE tokens (1,271 vs.\ 1,276)---cuts skilled scope/batch (\texttt{W3--W4}) BPE tokens by 19.2\%--92.3\% and repo maps (\texttt{W7}) by 90.4\%--95.9\%, and eliminates $>45$\,KiB truncation across 3,676 production calls. Yet our 156 controlled end-to-end trajectories show that static retrieval gains do not automatically translate into end-to-end context or dollar savings under eager MCP: a $+1.8$K tok/turn schema overhead, live MCP caller-recall drops across 4/4 OSS repos ($-5.6\%$, uncorrected replicate $p=0.014$), and LLM budget-knob inflation ($\ge$6K tokens requested in 17/24 MCP runs) can reverse payload compression. Delivering ranked, budgeted search via zero-schema CLI---or schema-minimal MCP without caller-inflatable budget knobs---directly addresses these failure modes and defines a sharper empirical foundation for coding-agent ACIs.
 
 {\footnotesize
 \let\oldthebibliography\thebibliography

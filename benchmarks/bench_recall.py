@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import math
 import os
 import re
 import shutil
@@ -44,6 +46,7 @@ def main() -> int:
     ap.add_argument("--tokgrep", default=shutil.which("tokgrep") or "./tokgrep", help="Path to tokgrep binary.")
     ap.add_argument("--byte-cap", type=int, default=4800, help="Byte cap (~1,200 tokens) for naive rg|head.")
     ap.add_argument("--min-hits", type=int, default=3, help="Only evaluate symbols appearing >= N times across repo.")
+    ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 4), help="Parallel worker threads.")
     ns = ap.parse_args()
 
     repo = os.path.realpath(ns.repo)
@@ -53,36 +56,84 @@ def main() -> int:
         return 1
 
     candidates = discover_definitions(repo)
-    evaluated = 0
-    rg_hits = 0
-    tg_hits = 0
 
-    for sym, def_rel, def_ln in candidates:
+    def eval_one(item: tuple[str, str, int]) -> tuple[bool, bool, bool] | None:
+        sym, def_rel, def_ln = item
         p_rg = subprocess.run(
-            [rg_bin, "-n", "--max-columns", "180", sym, repo],
+            [rg_bin, "-n", "--sort", "path", "--max-columns", "180", sym, repo],
             capture_output=True, text=True, env=BENCH_ENV,
         )
         if p_rg.stdout.count("\n") < ns.min_hits:
-            continue
-        evaluated += 1
-        rg_capped = p_rg.stdout.encode("utf-8")[: ns.byte_cap].decode("utf-8", errors="ignore")
-        if f"{def_rel}:{def_ln}:" in rg_capped.replace(repo + "/", ""):
-            rg_hits += 1
-
+            return None
+        raw_b = p_rg.stdout.encode("utf-8")
+        clipped = len(raw_b) > ns.byte_cap
+        rg_capped = raw_b[: ns.byte_cap].decode("utf-8", errors="ignore")
+        rg_found = f"{def_rel}:{def_ln}:" in rg_capped.replace(repo + "/", "")
         p_tg = subprocess.run(
             [ns.tokgrep, "--budget", str(ns.byte_cap // 4), sym, repo],
             capture_output=True, text=True, env=BENCH_ENV,
         )
-        if def_rel in p_tg.stdout and f"L{def_ln}" in p_tg.stdout:
-            tg_hits += 1
+        tg_found = _tokgrep_contains_def(p_tg.stdout, def_rel, def_ln)
+        return (rg_found, tg_found, clipped)
+
+    evaluated = 0
+    rg_hits = 0
+    tg_hits = 0
+    tg_only = 0
+    rg_only = 0
+    clipped_cnt = 0
+
+    with ThreadPoolExecutor(max_workers=max(1, ns.workers)) as pool:
+        for res in pool.map(eval_one, candidates):
+            if res is None:
+                continue
+            rg_found, tg_found, clipped = res
+            evaluated += 1
+            if clipped:
+                clipped_cnt += 1
+            if rg_found:
+                rg_hits += 1
+            if tg_found:
+                tg_hits += 1
+            if tg_found and not rg_found:
+                tg_only += 1
+            elif rg_found and not tg_found:
+                rg_only += 1
 
     if evaluated == 0:
         print("No symbols met --min-hits threshold.")
         return 0
-    print(f"### Primary Definition Recall @ {ns.byte_cap}B (~{ns.byte_cap // 4} tok) across {evaluated} multi-hit symbols\n")
-    print(f"- `rg --max-columns 180 | head -c {ns.byte_cap}`: **{rg_hits}/{evaluated}** ({100.0 * rg_hits / evaluated:.1f}%)")
+    disc = tg_only + rg_only
+    p_mcnemar = 1.0
+    if disc > 0:
+        k = min(tg_only, rg_only)
+        p_mcnemar = min(1.0, 2.0 * sum(math.comb(disc, i) for i in range(k + 1)) / (2 ** disc))
+    print(f"### Primary Definition Recall @ {ns.byte_cap}B (~{ns.byte_cap // 4} tok) across {evaluated} multi-hit symbols ({clipped_cnt} clipped >{ns.byte_cap}B)\n")
+    print(f"- `rg --sort path --max-columns 180 | head -c {ns.byte_cap}`: **{rg_hits}/{evaluated}** ({100.0 * rg_hits / evaluated:.1f}%)")
     print(f"- `tokgrep --budget {ns.byte_cap // 4}`: **{tg_hits}/{evaluated}** ({100.0 * tg_hits / evaluated:.1f}%)")
+    print(f"- Discordant pairs: tokgrep-only={tg_only}, rg-only={rg_only} (exact two-sided McNemar p={p_mcnemar:.6g})")
     return 0
+
+
+def _tokgrep_contains_def(output: str, def_rel: str, def_ln: int) -> bool:
+    """Verify exact (def_rel, def_ln) presence in tokgrep compact or micro output without L12/L120 prefix collisions."""
+    line_re = re.compile(rf"(?:^|[\s:])L{def_ln}(?:-\d+)?★?(?:\s+\[[^\]]+\])?:")
+    in_target_file = False
+    for raw in output.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#") or s.startswith("---"):
+            continue
+        # Single-line micro format: path[*]:L<n>[★][ [Enc]]: ...
+        if not raw.startswith(" "):
+            for pfx in (f"{def_rel}:", f"{def_rel}*:"):
+                if raw.startswith(pfx) and line_re.search(raw[len(pfx) :]):
+                    return True
+            hdr = s.split(" (", 1)[0].rstrip(":").rstrip("*")
+            in_target_file = hdr == def_rel
+            continue
+        if in_target_file and line_re.search(s):
+            return True
+    return False
 
 
 if __name__ == "__main__":

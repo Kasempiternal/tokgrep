@@ -1,8 +1,8 @@
-# `tokgrep` — Token-Budgeted, Scope-Aware Search Engine for AI Coding Agents
+# `tokgrep`: Token-Budgeted, Scope-Aware Search Engine for AI Coding Agents
 
 [![CI](https://github.com/Kasempiternal/tokgrep/actions/workflows/ci.yml/badge.svg)](https://github.com/Kasempiternal/tokgrep/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24691485.svg)](https://doi.org/10.5281/zenodo.24691485)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24691484.svg)](https://doi.org/10.5281/zenodo.24691484)
 
 `tokgrep` is a zero-dependency (`CGO_ENABLED=0` Go) search CLI and stdio MCP server designed around the **Agent-Computer Interface (ACI)** constraints of AI coding agents across macOS, Linux, and Windows.
 
@@ -15,31 +15,25 @@ Read the accompanying technical paper: [`paper/tokgrep-preprint.pdf`](paper/tokg
 An audit of **3,295 real coding-agent sessions** (`315,624` tool calls, `705.6 MB` / `~176.4M` tokens of tool output across Claude Code, Codex, and Gemini CLI/IDE) revealed that POSIX search tools (`grep`, `find`, `rg`) are a primary driver of agent quota waste and multi-turn latency:
 
 - **38.1%** of all tool calls and **34.9%** of tool output (`~61.5M` tokens) were search operations.
-- **87.9%** of cross-harness shell searches required manual defensive piping (`| head`, `| tail`, `| awk`, `| cut`), while **20.0%–24.6%** of raw local searches hit silent output truncation walls.
-- **89.1%** of zero-hit searches triggered immediate retry turns—frequently caused by macOS BSD `grep` dialect mismatches (`|`, `-P`) or `camelCase`/`snake_case` queries.
+- **87.9%** of cross-harness shell searches used manual defensive piping (`| head`, `| tail`, `| awk`, `| cut`), while **20.1%-24.6%** of raw local searches hit silent output truncation walls (`45 KiB` / `46,080 B`).
+- **89.1%** of zero-hit searches triggered immediate retry turns, frequently caused by macOS BSD `grep` dialect mismatches (`|`, `-P`) or `camelCase`/`snake_case` queries.
 - Across `197` detailed billing traces (`11,121` turns, `2.665B` context tokens), each local search had a mean of **38.5 remaining turns** in the epoch, compounding unbudgeted search bloat across every subsequent LLM turn.
 
 ---
 
 ## Key Measured Results
 
-1. **Historical 53-Query Live Replay:**
-   - **98.1% fewer output tokens** vs. unbudgeted `rg` (`9,040 KB` → `174 KB`, **52.0x smaller**, `0%` silent truncations).
-   - **16/53 broken BSD `grep` queries recovered** automatically.
-2. **Controlled Cross-Repo Benchmarks (`W1–W7` on Production Repositories A & B):**
-   - **4.6x–55.9x faster** than `grep -rn --exclude-dir` (`17.4ms–88.5ms` via MCP vs. `315.9ms–1,996.0ms`; raw unexcluded `grep` timed out `>4,000ms`).
-   - **3.5x faster** than `5x rg` on multi-query review batches (`35.7ms` / `0` process spawns vs. `125.3ms` / `5` spawns).
-   - **98.5% token compression** on a `7,261`-line source file outline (`1,478` tokens vs. `100,620` tokens full read).
-3. **Blackboxed Sandboxed 1v1 Agent Benchmark (`v1.3` / `v1.4`, Identical Frontier Model & Harness, Counterbalanced Across 2 Production Repos):**
-   - **Cross-Stack Feature Implementation (`3,417`-file TS/Python monorepo):** Both arms passed `60/60` automated checks (`7/7` hidden ground-truth tests; `98/100` vs `99/100` blinded judge). `tokgrep` cut total context by **-26.1%** (`783K` vs `1,059K`), cut pre-edit exploration payload by **-59.3%**, eliminated Control's `26.4 KB` disk spillover, amortized MCP schema overhead by **Turn 4**, and cut warm-normalized cost by **-19.0%** (`$0.73` vs `$0.90`).
-   - **6-Question Cross-Stack Audit (same `3,417`-file monorepo):** `tokgrep v1.4.0` (lean MCP schemas + `Lstart-Lend★` definition spans + multi-slice `tokgrep_scope`) beat Control on every axis: **98/100** vs **95/100** blinded factual audit (**10/10** vs **7/10** line citations), **-62.1%** API round-trips (`11` vs `29`), **-62.1%** total context (`465K` vs `1,227K`), **-38.9%** wall-clock time (`90.9s` vs `148.7s`), **10.0x** faster local tool I/O (`250ms` vs `2,502ms`), **-97.4%** `Read` bytes vs `v1.3.0` (`1.9 KB` vs `74.6 KB`), and **-29.4%** warm-normalized cost (`$0.75` vs `$1.06`).
-   - **5-Question Swift Audit (`439`-file Swift app incl. `7,261`-line state module):** `tokgrep v1.4.0` scored **100/100** (`0` errors, `10/10` citations) vs Control **95/100**, while running **-20.3%** faster (`86.6s` vs `108.6s`), cutting read bytes **-52.5%**, and cutting warm-normalized cost **-14.3%** (`$0.53` vs `$0.62`).
-4. **Live Multi-Agent Code Review A/B (`n=4` `tokgrep` vs. `n=3` raw `rg`/`bash`):**
-   - **-48.4%** uncached fresh `input_tokens` (`554K` → `286K` per subagent)
-   - **-24.0%** total context tokens (`4.18M` → `3.18M`)
-   - **-37.6%** steps to completion (`107.0` → `66.8`)
-   - **-84.9%** truncation events (`5.3` → `0.8`)
-   - **1,192 live production invocations across 58+ repositories:** `19.4ms` median latency, **0 / 1,192** outputs `>46KB` (`78` raw `>46KB` overflows avoided), `5.2x` `p90` byte compression, and `36` automatic zero-hit dialect/casing recoveries (works standalone via CLI/MCP or inside programmatic "Code Mode" sandboxes).
+1. **Public Multi-Language Recall, Ablation, and Proxy `tiktoken` Calibration ([`benchmarks/public_results/v150_public_suite.json`](benchmarks/public_results/v150_public_suite.json)):**
+   - Across four pinned public repositories run from `cwd=repo` with identical repo-relative paths (`ripgrep`/Rust `3e85c6c`, `gh-cli`/Go `402901d`, `fastapi`/Python `db70c3c`, `vite`/TypeScript `38cc8c9`; `2,615` `rg`-visible symbols `>=10` hits, `968` clipped `>4,800 B`), `tokgrep v1.5.0 --budget 1200` lifts clipped definition recall from **45.1%** (`rg`) and **48.1%** (skilled `rg -n -m 3`) to **91.2%** (`467` vs `21` vs `rg`, exact McNemar `p = 9.5e-111`; `433` vs `16` vs `rg -m 3`, `p = 1.4e-106`), identical (`883/968`) even when `tokgrep` is hard-truncated at exact `4,800 B`. Pooled across all `2,615` symbols: **96.2%** vs `79.7%` (`rg`) and `70.9%` (`rg -m 3`, `p = 2.2e-167`). (On private 436-file Swift Repo A: `98.6%` vs `87.3%` across `1,561` symbols, `97.3%` vs `75.8%` on `>=10` hits, `p = 1.0e-53`.)
+   - 8-variant Equation 4 component ablation over the exact `N = 968` clipped public symbols: `A0` path order `50.9%` (`Top-1 9.5%`, `FileCov 48.3%`) -> `A1` +5-hit cap `63.7%` (peak `FileCov 61.7%`) -> `A3` path priors `88.2%` (`Top-1 39.0%`) -> `A5` lexical `def_word` `99.8%` (`Top-1 91.7%`, `MRR 0.954`) -> `A7` full Eq. 4 **99.9%** (`Top-1 96.0%`, `MRR 0.977`, `FileCov 57.8%`).
+   - Proxy BPE calibration (`cl100k_base` / `o200k_base`, `N = 968`, repo-relative paths): `rg` averages `3.79 B/tok` (`1,275.9` mean `cl100k` tokens per `4,800 B`, `7.2%` MAPE), whereas `tokgrep` averages `3.50 B/tok` (`1,270.6` mean `cl100k` tokens, `12.7%` MAPE), delivering **+46.1 pp higher definition recall at equal mean proxy BPE tokens (`-0.4%`)**.
+2. **Public Reproducible `W1-W7` Microbenchmarks (`gh-cli`, `vite`, `fastapi`, repo-relative `cwd`, 9 warm iterations, exact `cl100k_base` proxy BPE tokens):**
+   - Cuts proxy BPE tokens by **66.9%-92.3%** vs skilled `git grep -n -W` (`W3`), **19.2%-52.5%** vs single-process `rg -n -e` (`W4`), **37.1%-67.2%** vs naive `rg` on high-hit `W2` (`19.6%-30.4%` vs skilled `rg -m 3` on `gh-cli`/`vite`, vs `+18.7%` on `fastapi`), **87.3%-92.7%** vs `cat` on outlines (`W6`), and **90.4%-95.9%** vs naive `rg --files` (`W7`). On moderate unclipped `W1`, skilled `rg -m 3` emits fewer tokens (`+29.1%` to `+71.1%` for `tokgrep`), and on `W5`, line-numbered `tokgrep slice` cuts `cat` `86.0%-97.8%` while unnumbered `5x sed` emits `36%-45%` fewer tokens. Persistent `tokgrep` MCP beats every skilled baseline on latency across **`W1-W5`** (and `cat` on `W6`) on all 3 repos.
+3. **156 Controlled Multi-Arm End-to-End Agent Trajectories ([`swebench_v150_1v1.json`](benchmarks/public_results/swebench_v150_1v1.json), [`oss_exploration_v150_3arm.json`](benchmarks/public_results/oss_exploration_v150_3arm.json)):**
+   - **108 `SWE-bench_Verified` runs** (8 verified tasks across `django`, `sympy`, `sphinx`, `pylint`; 72 interleaved Control/MCP + 36 post-hoc zero-schema CLI across `claude-sonnet-5-5` & `claude-opus-5-5`, identical 6 built-in tools, automated `test_patch` oracles, 0 Control leaks): post-hoc zero-schema **`tokgrep` CLI** showed no significant resolve difference (`91.7%` vs `94.4%`, `n=36`, McNemar `p = 1.0`; Opus 5.5 `100%` across all arms) and lowered **output tokens by -13.2%** (rep `p = 0.006`, **nominal task-clustered `p = 0.039`**; Sonnet `-19.1%`, task `p = 0.023`; neither survives Holm correction across 7 endpoints and CLI shifted the `Bash`/`Read`/`Grep`/`Edit` tool mix) at cost parity (`+0.2%`, task `p = 0.74`), while raising tool payload bytes `+33.1%` vs MCP (task `p = 0.008`). Eager 6-tool **`tokgrep` MCP** imposes a `+1,811` to `+1,812` tok/turn schema tax that outweighs payload savings on narrow `4.9 KiB` fixes (`+6.9%` ctx, task `p = 0.31`; `+0.9%` USD) and trims `-31.9%` context / `-28.0%` cost on high-exploration `sphinx-10673` (`2/3` resolved vs `3/3` for Control and CLI, where CLI cut context `-23.9%` at `3/3` resolve).
+   - **48 4-Arm Public OSS Multi-Symbol Audits** (36 Latin-square Control/CLI/Uncapped MCP + 12 post-hoc server-capped `MCP-4K` [`TOKGREP_MCP_MAX_BUDGET=4000`] runs across `ripgrep`, `gh-cli`, `fastapi`, `vite`, deterministic ground truth; uncorrected replicate `p`-values over 4 repos where repo-clustered `N=4` has floor `p=0.125`): uncapped MCP lowered live `caller_acc` in **4/4 repos** (`-5.6%`, `97.3% -> 91.9%`, replicate `p = 0.014`) and saw Sonnet 5.5 request `budget_tokens >= 6000` in **17/24 MCP runs** (`12,000` on `5/6` `gh-cli` runs, `48.3 KB` uncapped response). Zero-schema **`tokgrep` CLI** (1 call/run, 12/94 Bash calls) stayed near Control (`93.2%` vs `94.3%`, `p = 0.64`) and beat uncapped MCP in **4/4 repos** (**-27.2% context, replicate `p = 0.021`; -17.4% cost, replicate `p = 0.016`**). Post-hoc **`MCP-4K`** clamped `gh-cli` responses to `15.9-16.0 KiB` (`-22.9%` ctx `p = 0.75`, `-16.9%` cost `p = 0.50`, `n=3`), but pooled `MCP-4K` vs uncapped MCP was null (`-5.8%` ctx `p = 0.85`, `-5.0%` cost `p = 1.0`) and still trailed Control (`+39.3%` ctx, replicate `p = 0.009`) and CLI.
+4. **Longitudinal Production Telemetry (`3,676` calls across `364` workspace hashes, 11 active days, `v1.0-v1.5`):**
+   - `12.8ms` overall median (`18.0ms` compact), **0 / 3,676** outputs `>45 KiB` (`314` counterfactual overflows clipped), `6.6x` `p90` compression (`36.9 KB -> 5.6 KB`), and `66.8%` net capped savings (`5.24M` net / `5.66M` gross tokens saved), with `39.1%` of calls expanding bytes over raw grep due to scope bodies and headers.
 
 ---
 
@@ -99,7 +93,7 @@ Ready-to-use integrations are included for:
 - [Codex CLI](integrations/codex/config.toml)
 - [Antigravity (`mcp_config.json` & `SKILL.md`)](integrations/antigravity/)
 
-Exposes 6 lean, strict schema-validated MCP tools (`~3.6 KB` total schema): `tokgrep_search` (with `depth`), `tokgrep_scope` (pattern scopes, `file`+`line`, or batched line-numbered `slices: ["file:start-end", "file:line"]`), `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map` (with `depth`), and `tokgrep_mac`. Automatically expands `~`, prints `Lstart-Lend★` spans on definition hits, handles multi-line Python signatures, supports `hidden: true` (including `.jsonl`/`.log` session logs) and `invert: true` (`-v`), normalizes common alias keys (`dir`/`cwd`, `pat`/`queries`, `budget`, `limit`), blocks accidental root `/` and bare `$HOME` walks in `<1ms`, and skips cloud-synced placeholder folders.
+Exposes 6 lean, strict schema-validated MCP tools (`~3.6 KB` total schema): `tokgrep_search` (with `depth`), `tokgrep_scope` (pattern scopes, `file`+`line`, or batched line-numbered `slices: ["file:start-end", "file:line"]`), `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map` (with `depth`), and `tokgrep_mac`. Automatically expands `~`, prints `Lstart-Lend★` spans on definition hits, handles multi-line Python signatures, supports `hidden: true` (including `.jsonl`/`.log` session logs) and `invert: true` (`-v`), normalizes common alias keys (`dir`/`cwd`, `pat`/`queries`, `budget`, `limit`), blocks accidental root `/` and bare `$HOME` walks in `<1ms`, and skips cloud-synced placeholder folders. Set `TOKGREP_MCP_MAX_BUDGET=<positive-int>` (e.g., `2000`) to enforce a fail-closed server-side ceiling on per-call `budget_tokens` overrides from LLM tool calls (invalid or non-positive values fail closed at startup).
 
 ---
 
@@ -118,7 +112,9 @@ Exposes 6 lean, strict schema-validated MCP tools (`~3.6 KB` total schema): `tok
 ```bash
 make bench   # runs 5-iteration CLI + MCP comparison on any repo (--repo /path/to/repo)
 make check   # go vet, go test -race ./..., 5-OS cross-builds, and scripts/oss_audit.py
-python3 benchmarks/bench_1v1_agent.py --repo /path/to/repo --prompt "..."  # blackboxed Claude Code 1v1
+uv run --with tiktoken python3 benchmarks/bench_public_suite.py --repos-dir <dir> --out <json>
+python3 benchmarks/bench_swebench_1v1.py --dataset <swe.json> --cache-dir <cache> --work-dir <work> --public-out <json> --include-cli-arm
+python3 benchmarks/bench_oss_exploration.py --repos-dir <dir> --work-dir <work> --public-out <json> --include-capped-mcp
 ```
 
 ---
@@ -132,7 +128,7 @@ If you reference `tokgrep` or the empirical search-interface findings in researc
   title  = {tokgrep: Token-Budgeted, Scope-Aware Search for Coding Agents},
   author = {Izotz Cristobal Mota},
   year   = {2026},
-  doi    = {10.5281/zenodo.24691485},
+  doi    = {10.5281/zenodo.24691484},
   url    = {https://github.com/Kasempiternal/tokgrep}
 }
 ```
