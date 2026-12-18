@@ -68,7 +68,7 @@ tokgrep mcp                                 # Stdio JSON-RPC MCP server
 tokgrep stats                               # Cumulative token savings telemetry
 ```
 
-Supports standard `grep` and `rg` muscle-memory flags (`-rn`, `-E`, `-w`, `-i`, `-F`, `-v`, `-l`, `-c`, `-t py`, `-e pat`, `-p <path>`, `-C 3`, `-A 5`, `-B 2`, `--depth N`, `--max-lines N`, `--files-only`, `--no-ignore`, `--hidden`, `--include`, `--exclude-dir`), explicit `search`/`batch` subcommands, and streaming FIFOs / process substitutions.
+Supports standard `grep` and `rg` muscle-memory flags (`-rn`, `-E`, `-w`, `-i`, `-F`, `-v`, `-l`, `-c`, `-t py`, `-e pat`, `-p <path>`, `-m <N>` / `--max-count <N>`, `-C 3`, `-A 5`, `-B 2`, clustered `-rnC3`/`-nA5`/`-m5`, `--depth N`, `--max-lines N`, `--files-only`, `--no-ignore`, `--hidden`, `--include`, `--exclude-dir`), explicit `search`/`batch` subcommands, and streaming FIFOs / process substitutions.
 
 ---
 
@@ -81,19 +81,22 @@ Register `tokgrep mcp` once in your coding agent harness ([pre-built templates](
   "mcpServers": {
     "tokgrep": {
       "command": "tokgrep",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env": {
+        "TOKGREP_MCP_MAX_BUDGET": "4000"
+      }
     }
   }
 }
 ```
 
 Ready-to-use integrations are included for:
-- [Claude Code](integrations/claude-code/mcp.json)
+- [Claude Code (`mcp.json` & optional non-blocking `tokgrep-nudge.py` hook)](integrations/claude-code/)
 - [Cursor](integrations/cursor/mcp.json)
 - [Codex CLI](integrations/codex/config.toml)
 - [Antigravity (`mcp_config.json` & `SKILL.md`)](integrations/antigravity/)
 
-Exposes 6 lean, strict schema-validated MCP tools (`~3.6 KB` total schema): `tokgrep_search` (with `depth`), `tokgrep_scope` (pattern scopes, `file`+`line`, or batched line-numbered `slices: ["file:start-end", "file:line"]`), `tokgrep_batch`, `tokgrep_outline`, `tokgrep_map` (with `depth`), and `tokgrep_mac`. Automatically expands `~`, prints `Lstart-Lend★` spans on definition hits, handles multi-line Python signatures, supports `hidden: true` (including `.jsonl`/`.log` session logs) and `invert: true` (`-v`), normalizes common alias keys (`dir`/`cwd`, `pat`/`queries`, `budget`, `limit`), blocks accidental root `/` and bare `$HOME` walks in `<1ms`, and skips cloud-synced placeholder folders. Set `TOKGREP_MCP_MAX_BUDGET=<positive-int>` (e.g., `2000`) to enforce a fail-closed server-side ceiling on per-call `budget_tokens` overrides from LLM tool calls (invalid or non-positive values fail closed at startup).
+Exposes 6 lean, strict schema-validated MCP tools (`~3.7 KB` total schema): `tokgrep_search` (with `depth`, `context_lines`, `before_lines`, `after_lines`), `tokgrep_scope` (pattern scopes, `file`+`line`, or batched line-numbered `slices: ["file:start-end", "file:line"]`), `tokgrep_batch` (with `depth`, `context_lines`, and `scope`), `tokgrep_outline`, `tokgrep_map` (with `depth`), and `tokgrep_mac`. Automatically expands `~`, prints `Lstart-Lend★` spans on definition hits (including single-hit micro output), handles multi-line Python signatures, supports `hidden: true` (including `.jsonl`/`.log` session logs) and `invert: true` (`-v`), normalizes common alias keys (`dir`/`cwd`/`repo`/`repo_root`/`workdir`, `pat`/`q`/`queries`, `budget`/`max_tokens`, `limit`/`max_results`, `max_count`, `before`/`after`/`context`) while failing closed on conflicts or unknown keys, blocks accidental root `/` and bare `$HOME` walks in `<1ms`, and skips cloud-synced placeholder folders. Set `TOKGREP_MCP_MAX_BUDGET=<positive-int>` (pre-set to `4000` in integration templates) to enforce a fail-closed server-side ceiling on per-call `budget_tokens` overrides from LLM tool calls (invalid or non-positive values fail closed at startup).
 
 ---
 
@@ -101,7 +104,7 @@ Exposes 6 lean, strict schema-validated MCP tools (`~3.6 KB` total schema): `tok
 
 - **`internal/ignore`**: Fast walker skipping VCS, build artifacts, lockfiles, and cloud-storage mounts (`CloudStorage`, `Library`, `.Trash`, `node_modules`, `.build`, `DerivedData`) while guarding against accidental root `/` and bare `$HOME` traversal.
 - **`internal/lang` & `internal/engine`**: Pure Go symbol/scope boundary extraction (`Go`, `Swift`, `TypeScript/JavaScript`, `Python`, `Rust`, `C/C++`, `Markdown`), definition-first salience scoring, POSIX BRE alternation normalization (`|`), and 5-stage automatic zero-hit recovery (`camelCase` ↔ `snake_case`, case-insensitive, filename match, token co-occurrence, and bounded edit-distance symbol suggestions).
-- **`internal/budget`**: Hard deterministic token-budget packer ensuring outputs never exceed agent truncation limits while collapsing 1–3 hit micro-queries (`<512B`) into single-line output with zero banner overhead.
+- **`internal/budget`**: Hard deterministic token-budget packer ensuring outputs never exceed agent truncation limits while collapsing small micro-queries (`<=8` hits, `<1KB`) into single-line output with `Lstart-Lend★` spans and zero banner overhead.
 - **`internal/mcp`**: Zero-fork stdio JSON-RPC server rejecting malformed/unknown arguments fail-closed.
 - **`internal/macos`**: Native `mdfind` Spotlight queries on macOS with bounded cross-platform filesystem fallback when `--in <dir>` is passed on Linux, Windows, or Spotlight-excluded paths.
 

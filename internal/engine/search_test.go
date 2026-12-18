@@ -332,8 +332,8 @@ func TestV12LeanMicroInvertHiddenJsonlAndSymbolHints(t *testing.T) {
 		t.Fatal(err)
 	}
 	microOut := budget.FormatResult(microRes, engine.Options{Mode: engine.ModeCompact})
-	if strings.HasPrefix(microOut, "# tokgrep") || strings.Contains(microOut, "[func revoke_session]") || !strings.HasPrefix(microOut, "src/service.py:L7★: def revoke_session") {
-		t.Fatalf("expected lean single-line micro output without duplicate symbol tag, got:\n%s", microOut)
+	if strings.HasPrefix(microOut, "# tokgrep") || strings.Contains(microOut, "[func revoke_session]") || !strings.HasPrefix(microOut, "src/service.py:L7-8★: def revoke_session") {
+		t.Fatalf("expected lean single-line micro output with Lstart-Lend★ span and without duplicate symbol tag, got:\n%s", microOut)
 	}
 
 	defJsonl, _ := engine.Search(engine.Options{Patterns: []string{"HiddenTraceHit|ExplicitExtHit"}, Paths: []string{dir}})

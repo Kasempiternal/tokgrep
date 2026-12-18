@@ -101,7 +101,7 @@ func handle(req rpcRequest) *rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    binPrefix(),
-					"version": "1.5.0",
+					"version": "1.5.1",
 				},
 			},
 		}
@@ -304,6 +304,56 @@ func positiveIntArgAny(m map[string]any, def int, keys ...string) (int, error) {
 	return val, nil
 }
 
+func strArgUnique(m map[string]any, keys ...string) (string, error) {
+	found := false
+	firstKey := ""
+	val := ""
+	for _, k := range keys {
+		raw, exists := m[k]
+		if !exists || raw == nil {
+			continue
+		}
+		s, ok := raw.(string)
+		if !ok {
+			return "", fmt.Errorf("%s must be a string, got %T", k, raw)
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if !found {
+			val = s
+			firstKey = k
+			found = true
+		} else if s != val {
+			return "", fmt.Errorf("conflicting values for %s (%q) and %s (%q)", firstKey, val, k, s)
+		}
+	}
+	return val, nil
+}
+
+func nonNegativeIntArgAny(m map[string]any, def int, keys ...string) (int, error) {
+	found := false
+	firstKey := ""
+	val := def
+	for _, k := range keys {
+		if raw, exists := m[k]; exists && raw != nil {
+			n, err := nonNegativeIntArg(m, k, def)
+			if err != nil {
+				return 0, err
+			}
+			if !found {
+				val = n
+				firstKey = k
+				found = true
+			} else if n != val {
+				return 0, fmt.Errorf("conflicting values for %s (%d) and %s (%d)", firstKey, val, k, n)
+			}
+		}
+	}
+	return val, nil
+}
+
 func callTool(name string, rawArgs map[string]any) (string, bool) {
 	args, nerr := normalizeArgKeys(rawArgs)
 	if nerr != nil {
@@ -313,17 +363,19 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 	switch op {
 	case "search", "scope", "batch":
 		allowed := []string{
-			"pattern", "pat", "query", "regex",
+			"pattern", "pat", "q", "query", "regex",
 			"patterns", "queries",
 			"slices", "ranges",
-			"path", "dir", "directory", "root", "cwd", "file",
-			"mode", "budget_tokens", "budget", "max_line_len", "max_scope_lines", "max_matches", "limit",
+			"path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace", "file",
+			"mode", "budget_tokens", "budget", "max_tokens", "max_line_len", "max_scope_lines",
+			"max_matches", "limit", "max_results", "max_per_file", "max_count",
 			"depth", "max_depth",
-			"globs", "exts", "symbols_only", "word_regexp", "context_lines",
+			"globs", "exts", "symbols_only", "word_regexp",
+			"context_lines", "context", "before_lines", "before", "after_lines", "after",
 			"fixed", "ignore_case", "case_sensitive", "invert", "invert_match",
 			"hidden", "include_hidden", "include_tests", "include_noise", "no_ignore", "allow_root",
 		}
-		if op == "search" {
+		if op == "search" || op == "batch" {
 			allowed = append(allowed, "scope")
 		}
 		if op == "scope" {
@@ -333,7 +385,9 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			return "error: " + err.Error(), true
 		}
 		var patterns []string
-		if p := strArg(args, "pattern", "pat", "query", "regex"); p != "" {
+		if p, perr := strArgUnique(args, "pattern", "pat", "q", "query", "regex"); perr != nil {
+			return "error: " + perr.Error(), true
+		} else if p != "" {
 			patterns = append(patterns, p)
 		}
 		patterns = append(patterns, strSliceArg(args, "patterns", "queries")...)
@@ -373,9 +427,13 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			}
 			allowRoot := boolArg(args, "allow_root")
 			baseDir := ""
-			rawBase := strArg(args, "dir", "directory", "root", "cwd")
-			if rawBase == "" && !usedPathAsLineTarget {
-				rawBase = strArg(args, "path")
+			baseKeys := []string{"dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace"}
+			if !usedPathAsLineTarget {
+				baseKeys = append([]string{"path"}, baseKeys...)
+			}
+			rawBase, berr := strArgUnique(args, baseKeys...)
+			if berr != nil {
+				return "error: " + berr.Error(), true
 			}
 			if rawBase != "" {
 				var err error
@@ -384,7 +442,7 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 					return "error: " + err.Error(), true
 				}
 			}
-			budgetTok, err := positiveIntArgAny(args, 2400, "budget_tokens", "budget")
+			budgetTok, err := positiveIntArgAny(args, 2400, "budget_tokens", "budget", "max_tokens")
 			if err != nil {
 				return "error: " + err.Error(), true
 			}
@@ -432,7 +490,7 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		}
 		scopeModeFlag := false
 		scopePathAlias := ""
-		if op == "search" {
+		if op == "search" || op == "batch" {
 			if rawScope, hasScope := args["scope"]; hasScope && rawScope != nil {
 				switch sv := rawScope.(type) {
 				case bool:
@@ -445,7 +503,10 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			}
 		}
 		allowRoot := boolArg(args, "allow_root")
-		rawPath := strArg(args, "path", "dir", "directory", "root", "cwd", "file")
+		rawPath, perr := strArgUnique(args, "path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace", "file")
+		if perr != nil {
+			return "error: " + perr.Error(), true
+		}
 		if scopePathAlias != "" {
 			if rawPath != "" {
 				return "error: pass either path or string scope, not both (use scope:true for scope mode)", true
@@ -476,7 +537,7 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		if mode == engine.ModeScope {
 			defaultBudget = 2000
 		}
-		budgetTok, err := positiveIntArgAny(args, defaultBudget, "budget_tokens", "budget")
+		budgetTok, err := positiveIntArgAny(args, defaultBudget, "budget_tokens", "budget", "max_tokens")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -492,7 +553,11 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		maxMatches, err := positiveIntArgAny(args, 0, "max_matches", "limit")
+		maxMatches, err := positiveIntArgAny(args, 0, "max_matches", "limit", "max_results")
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
+		maxPerFile, err := positiveIntArgAny(args, 0, "max_per_file", "max_count")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -500,7 +565,15 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		ctxLines, err := nonNegativeIntArg(args, "context_lines", 0)
+		ctxLines, err := nonNegativeIntArgAny(args, 0, "context_lines", "context")
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
+		beforeLines, err := nonNegativeIntArgAny(args, 0, "before_lines", "before")
+		if err != nil {
+			return "error: " + err.Error(), true
+		}
+		afterLines, err := nonNegativeIntArgAny(args, 0, "after_lines", "after")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -522,9 +595,12 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			ExtFilter:     strSliceArg(args, "exts"),
 			BudgetTokens:  budgetTok,
 			MaxLineLen:    maxLineLen,
+			MaxPerFile:    maxPerFile,
 			MaxMatches:    maxMatches,
 			MaxScopeLines: maxScopeLines,
 			ContextLines:  ctxLines,
+			BeforeLines:   beforeLines,
+			AfterLines:    afterLines,
 			MaxDepth:      maxDepth,
 		}
 		res, err := engine.Search(opts)
@@ -554,14 +630,21 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		return out, false
 
 	case "outline":
-		if err := validateAllowedKeys(name, args, "path", "file", "budget_tokens", "budget"); err != nil {
+		if err := validateAllowedKeys(name, args, "path", "file", "budget_tokens", "budget", "max_tokens"); err != nil {
 			return "error: " + err.Error(), true
 		}
-		path := expandUserPath(strArg(args, "path", "file"))
+		rawPath, perr := strArgUnique(args, "path", "file")
+		if perr != nil {
+			return "error: " + perr.Error(), true
+		}
+		path := expandUserPath(rawPath)
 		if path == "" {
 			return "error: path is required", true
 		}
-		budgetTok, err := positiveIntArgAny(args, 1500, "budget_tokens", "budget")
+		if info, serr := os.Stat(path); serr == nil && info.IsDir() {
+			return fmt.Sprintf("error: path %q is a directory (use tokgrep_map for directories or pass a file path to tokgrep_outline)", path), true
+		}
+		budgetTok, err := positiveIntArgAny(args, 1500, "budget_tokens", "budget", "max_tokens")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -593,15 +676,24 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		return out, false
 
 	case "map":
-		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "cwd", "budget_tokens", "budget", "depth", "max_depth", "exts", "globs", "hidden", "include_hidden", "include_noise", "no_ignore", "allow_root"); err != nil {
+		for _, k := range []string{"pattern", "pat", "q", "query", "patterns", "queries"} {
+			if _, exists := args[k]; exists {
+				return fmt.Sprintf("error: unknown argument %q for %s (tokgrep_map lists files/symbols and does not filter by pattern; use tokgrep_search or tokgrep_batch)", k, name), true
+			}
+		}
+		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace", "budget_tokens", "budget", "max_tokens", "depth", "max_depth", "exts", "globs", "hidden", "include_hidden", "include_noise", "no_ignore", "allow_root"); err != nil {
 			return "error: " + err.Error(), true
 		}
 		allowRoot := boolArg(args, "allow_root")
-		path, err := resolveSafeRepoPath(strArg(args, "path", "dir", "directory", "root", "cwd"), allowRoot)
+		rawMapPath, mperr := strArgUnique(args, "path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace")
+		if mperr != nil {
+			return "error: " + mperr.Error(), true
+		}
+		path, err := resolveSafeRepoPath(rawMapPath, allowRoot)
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		budgetTok, err := positiveIntArgAny(args, 1400, "budget_tokens", "budget")
+		budgetTok, err := positiveIntArgAny(args, 1400, "budget_tokens", "budget", "max_tokens")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -644,14 +736,14 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		return out, false
 
 	case "mac":
-		if err := validateAllowedKeys(name, args, "query", "pattern", "pat", "in_dir", "dir", "path", "directory", "cwd", "name_only", "name", "recent", "kind", "limit", "max_results", "budget_tokens", "budget"); err != nil {
+		if err := validateAllowedKeys(name, args, "query", "pattern", "pat", "q", "in_dir", "dir", "path", "directory", "cwd", "repo", "repo_root", "name_only", "name", "recent", "kind", "limit", "max_results", "budget_tokens", "budget", "max_tokens"); err != nil {
 			return "error: " + err.Error(), true
 		}
 		limit, err := positiveIntArgAny(args, 35, "limit", "max_results")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		budgetTok, err := positiveIntArgAny(args, 1000, "budget_tokens", "budget")
+		budgetTok, err := positiveIntArgAny(args, 1000, "budget_tokens", "budget", "max_tokens")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -659,8 +751,15 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		inDir := expandUserPath(strArg(args, "in_dir", "dir", "path", "directory", "cwd"))
-		qStr := strArg(args, "query", "pattern", "pat")
+		rawInDir, ierr := strArgUnique(args, "in_dir", "dir", "path", "directory", "cwd", "repo", "repo_root")
+		if ierr != nil {
+			return "error: " + ierr.Error(), true
+		}
+		inDir := expandUserPath(rawInDir)
+		qStr, qerr := strArgUnique(args, "query", "pattern", "pat", "q")
+		if qerr != nil {
+			return "error: " + qerr.Error(), true
+		}
 		nameOnly := boolArg(args, "name_only")
 		if rawName, hasName := args["name"]; hasName && rawName != nil {
 			switch nv := rawName.(type) {
@@ -742,6 +841,8 @@ func toolSchemas() []map[string]any {
 					"globs":         strArrT,
 					"exts":          strArrT,
 					"context_lines": intT,
+					"before_lines":  intT,
+					"after_lines":   intT,
 					"symbols_only":  boolT,
 					"word_regexp":   boolT,
 					"fixed":         boolT,

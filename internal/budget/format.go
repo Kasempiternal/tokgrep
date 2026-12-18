@@ -81,7 +81,7 @@ func FormatResult(res *engine.Result, opts engine.Options) string {
 	beforeCtx := max(opts.BeforeLines, opts.ContextLines)
 	afterCtx := max(opts.AfterLines, opts.ContextLines)
 	isCompact := opts.Mode == "" || opts.Mode == engine.ModeCompact
-	if isCompact && res.FilesMatched > 0 && res.TotalMatches <= 8 && res.RawGrepBytes > 0 && res.RawGrepBytes < 1024 && beforeCtx == 0 && afterCtx == 0 {
+	if isCompact && res.FilesMatched > 0 && res.TotalMatches <= 8 && res.RawGrepBytes > 0 && res.RawGrepBytes < 1024 && beforeCtx == 0 && afterCtx == 0 && opts.MaxPerFile == 0 {
 		return formatLeanMicro(res, maxLine)
 	}
 
@@ -185,14 +185,10 @@ func formatLeanMicro(res *engine.Result, maxLine int) string {
 		}
 		if len(ordered) == 1 {
 			m := ordered[0]
-			defStar := ""
-			if m.IsDef {
-				defStar = "★"
-			}
 			lead := leadingSpaces(m.Text)
 			snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-lead), max(0, m.MatchEnd-lead), maxLine)
 			encTag, _ := compactEncTag(m, snip, "")
-			fmt.Fprintf(&b, "%s%s:L%d%s%s: %s\n", f.RelPath, dirtyMark, m.LineNum, defStar, encTag, snip)
+			fmt.Fprintf(&b, "%s%s:%s%s: %s\n", f.RelPath, dirtyMark, formatHitLineTag(m), encTag, snip)
 			continue
 		}
 		fmt.Fprintf(&b, "%s%s:\n", f.RelPath, dirtyMark)

@@ -241,6 +241,9 @@ func TestMCPRuntimeAliasesAndFailClosedConflicts(t *testing.T) {
 		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "scope": ".", "limit": float64(1)}, "ServeStdio"},
 		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "depth": float64(1)}, "ServeStdio"},
 		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio", "toolSchemas"}, "cwd": ".", "budget": float64(1200)}, "ServeStdio"},
+		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio"}, "repo": ".", "scope": true, "max_tokens": float64(1800)}, "func ServeStdio"},
+		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio"}, "repo_root": ".", "max_results": float64(2), "context_lines": float64(1)}, "ServeStdio"},
+		{"tokgrep_search", map[string]any{"q": "ServeStdio", "workdir": ".", "before_lines": float64(1), "after_lines": float64(2), "max_count": float64(2)}, "clampMCPBudget(0)"},
 		{"tokgrep_scope", map[string]any{"file": "server.go", "line": float64(43)}, "func ServeStdio"},
 		{"tokgrep_scope", map[string]any{"path": ".", "file": "server.go", "line": float64(43)}, "func ServeStdio"},
 		{"tokgrep_scope", map[string]any{"file": "server.go", "pattern": "ServeStdio"}, "func ServeStdio"},
@@ -271,6 +274,12 @@ func TestMCPRuntimeAliasesAndFailClosedConflicts(t *testing.T) {
 		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "depth": float64(0)}},
 		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "depth": float64(1 << 63)}},
 		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio"}, "path": ".", "budget": float64(-1)}},
+		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio"}, "path": ".", "repo": ".."}},
+		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio"}, "path": ".", "scope": true, "mode": "compact"}},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "before_lines": float64(-1)}},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "context": float64(1), "context_lines": float64(2)}},
+		{"tokgrep_outline", map[string]any{"path": "."}},
+		{"tokgrep_map", map[string]any{"path": ".", "pattern": "ServeStdio"}},
 	}
 	for _, tc := range errCases {
 		if txt, isErr := callTool(tc.tool, tc.args); !isErr {

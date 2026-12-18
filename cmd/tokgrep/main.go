@@ -17,7 +17,7 @@ import (
 	"github.com/kasempiternal/tokgrep/internal/telemetry"
 )
 
-const version = "1.5.0"
+const version = "1.5.1"
 
 func usage() {
 	fmt.Print(`tokgrep ` + version + ` - Token-mindful, scope-aware agent search engine
@@ -38,7 +38,7 @@ FLAGS (search / scope / sym):
   -s, --scope              Return enclosing function/struct/class/heading blocks
   -l, --files              Ranked files + hit counts + enclosing symbols only
   -c, --count              Per-file hit counts only
-  -m, --mode <mode>        compact | scope | files | count | json
+  -m, --mode <mode>        compact | scope | files | count | json (or -m <n> for --max-count)
   -q, -e, --query <pat>    Add pattern (repeatable; compatible with grep/rg -e)
   -p, --path <path>        Target file/dir path (repeatable; or pass positionally)
   -b, --budget <tokens>    Output token budget (default: 1200, scope: 2000)
@@ -53,7 +53,7 @@ FLAGS (search / scope / sym):
   -v, --invert-match       Select non-matching lines (when pattern is supplied)
   -C, -A, -B <n>           Context lines around matches (prefer -s for full functions)
   --max-line <chars>       Max chars per line before centered match window (default: 180)
-  --max-per-file <n>       Max hits shown per file before overflow note
+  --max-per-file <n>       Max hits shown per file before overflow note (alias: --max-count, -m <n>)
   --max-matches <n>        Cap total matched hits across all files (aliases: --max-lines, --limit)
   --max-scope-lines <n>    Max lines per enclosing block before smart elision (default: 55)
   --depth, --max-depth <n> Limit directory traversal depth (1 = root files only)
@@ -168,8 +168,28 @@ func expandTypeExts(spec string) []string {
 	return out
 }
 
-// expandShortCluster expands combined grep/rg short flags like -rn, -riw, -C3, -A10, -B2.
+// expandShortCluster expands combined grep/rg short flags like -rn, -riw, -C3, -A10, -B2, -m30, -rnC3.
 func expandShortCluster(args []string) []string {
+	isShortBool := func(ch byte) bool {
+		switch ch {
+		case 'r', 'R', 'n', 'E', 'H', 's', 'l', 'c', 'F', 'i', 'S', 'w', 'u', 'h', 'v':
+			return true
+		default:
+			return false
+		}
+	}
+	isDigits := func(s string) bool {
+		if len(s) == 0 {
+			return false
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+
 	var out []string
 	afterDoubleDash := false
 	for _, raw := range args {
@@ -186,19 +206,26 @@ func expandShortCluster(args []string) []string {
 			out = append(out, raw)
 			continue
 		}
-		// Attached numeric context flags: -C3, -A10, -B2
-		if (raw[1] == 'C' || raw[1] == 'A' || raw[1] == 'B') && raw[2] >= '0' && raw[2] <= '9' {
-			out = append(out, "-"+string(raw[1]), raw[2:])
-			continue
-		}
-		// Expand pure short-boolean flag clusters like -rn, -ri, -inw, -ls
+		// Expand short-bool prefixes optionally ending in attached numeric flag (-C3, -A10, -B2, -m30, -rnC3)
+		expanded := false
 		allShortBool := true
 		for j := 1; j < len(raw); j++ {
-			switch raw[j] {
-			case 'r', 'R', 'n', 'E', 'H', 's', 'l', 'c', 'F', 'i', 'S', 'w', 'u', 'h', 'v':
-			default:
-				allShortBool = false
+			ch := raw[j]
+			if (ch == 'C' || ch == 'A' || ch == 'B' || ch == 'm') && j+1 < len(raw) && isDigits(raw[j+1:]) {
+				for k := 1; k < j; k++ {
+					out = append(out, "-"+string(raw[k]))
+				}
+				out = append(out, "-"+string(ch), raw[j+1:])
+				expanded = true
+				break
 			}
+			if !isShortBool(ch) {
+				allShortBool = false
+				break
+			}
+		}
+		if expanded {
+			continue
 		}
 		if allShortBool {
 			for j := 1; j < len(raw); j++ {
@@ -345,10 +372,22 @@ func runSearch(rawArgs []string) {
 			}
 		case "-m", "--mode":
 			v := needVal()
+			if a == "-m" {
+				if n, err := strconv.Atoi(v); err == nil {
+					if n <= 0 {
+						fail(fmt.Sprintf("-m/--max-count expects a positive integer, got %q", v))
+					}
+					opts.MaxPerFile = n
+					break
+				}
+			}
 			switch engine.Mode(v) {
 			case engine.ModeCompact, engine.ModeScope, engine.ModeFiles, engine.ModeCount, engine.ModeJSON:
 				opts.Mode = engine.Mode(v)
 			default:
+				if a == "-m" {
+					fail(fmt.Sprintf("invalid -m %q (valid modes: compact, scope, files, count, json; or positive integer for --max-count)", v))
+				}
 				fail(fmt.Sprintf("invalid --mode %q (valid: compact, scope, files, count, json)", v))
 			}
 		case "-q", "--query", "-e", "--regexp":
@@ -360,7 +399,12 @@ func runSearch(rawArgs []string) {
 			}
 			opts.Paths = append(opts.Paths, expandUserPath(v))
 		case "-b", "--budget":
-			opts.BudgetTokens = parsePositiveInt(a, needVal())
+			v := needVal()
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				fail(fmt.Sprintf("%s expects a positive integer token budget, got %q (hint: for multi-pattern batch search use: tokgrep -q \"pat1\" -q \"pat2\" <path>)", a, v))
+			}
+			opts.BudgetTokens = n
 			budgetSet = true
 		case "-g", "--glob", "--include":
 			opts.Globs = append(opts.Globs, needVal())
@@ -391,7 +435,7 @@ func runSearch(rawArgs []string) {
 			opts.AfterLines = parseNonNegativeInt(a, needVal())
 		case "--max-line":
 			opts.MaxLineLen = parsePositiveInt(a, needVal())
-		case "--max-per-file":
+		case "--max-per-file", "--max-count":
 			opts.MaxPerFile = parsePositiveInt(a, needVal())
 		case "--max-matches", "--max-lines", "--limit":
 			opts.MaxMatches = parsePositiveInt(a, needVal())
@@ -411,6 +455,8 @@ func runSearch(rawArgs []string) {
 			opts.AllowRoot = parseBoolFlag(a, inlineVal, hasInline)
 		case "--no-fallback":
 			opts.NoFallback = parseBoolFlag(a, inlineVal, hasInline)
+		case "-d":
+			fail(`unknown flag "-d" in search (use -p/--path <dir> for target directory or --depth <n> for traversal depth)`)
 		default:
 			if strings.HasPrefix(raw, "-") && len(raw) > 1 {
 				fail(fmt.Sprintf("unknown flag %q (run 'tokgrep --help' for valid flags)", raw))
@@ -525,6 +571,9 @@ func runOutline(args []string) {
 	}
 	for _, p := range paths {
 		t0 := time.Now()
+		if info, serr := os.Stat(p); serr == nil && info.IsDir() {
+			fail(fmt.Sprintf("outline target %q is a directory (use 'tokgrep map %s' for directories or pass a file path)", p, p))
+		}
 		data, err := os.ReadFile(p)
 		if err != nil {
 			fail(err.Error())

@@ -46,4 +46,18 @@ func TestFilesystemFallbackWithoutMdfind(t *testing.T) {
 	if len(hits) != 1 || !strings.HasSuffix(hits[0].Path, "handler.go") || !strings.Contains(out, "fs_walk") {
 		t.Fatalf("expected fs_walk hit for handler.go, got hits=%+v out=%s", hits, out)
 	}
+
+	// fs_walk skips Library/.venv when walking parent dir, but honors explicit Library target
+	_ = os.MkdirAll(filepath.Join(tmp, "Library", "Caches"), 0755)
+	_ = os.MkdirAll(filepath.Join(tmp, ".venv"), 0755)
+	_ = os.WriteFile(filepath.Join(tmp, "Library", "hidden_lib.go"), []byte("package lib"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp, ".venv", "venv_lib.go"), []byte("package venv"), 0644)
+	_, parentHits, _, err := searchWithBackend(SpotlightOptions{Query: "lib", Kind: "code", InDir: tmp}, false)
+	if err != nil || len(parentHits) != 0 {
+		t.Fatalf("expected parent fs_walk to skip Library and .venv, got err=%v hits=%+v", err, parentHits)
+	}
+	_, explicitHits, _, err := searchWithBackend(SpotlightOptions{Query: "hidden_lib", Kind: "code", InDir: filepath.Join(tmp, "Library")}, false)
+	if err != nil || len(explicitHits) != 1 {
+		t.Fatalf("expected explicit Library --in to find hidden_lib.go, got err=%v hits=%+v", err, explicitHits)
+	}
 }

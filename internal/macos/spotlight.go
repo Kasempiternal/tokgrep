@@ -306,6 +306,7 @@ func walkScopedFilesystem(absInDir string, opts SpotlightOptions) []SpotlightHit
 		}
 	}
 	lowQ := strings.ToLower(opts.Query)
+	skipLibrary := !strings.Contains(absInDir, "Library")
 	visited := 0
 	_ = filepath.WalkDir(absInDir, func(p string, d os.DirEntry, err error) error {
 		if err != nil || visited > 30000 || p == absInDir {
@@ -314,8 +315,13 @@ func walkScopedFilesystem(absInDir string, opts SpotlightOptions) []SpotlightHit
 		base := d.Name()
 		isDir := d.IsDir()
 		if isDir {
-			if base == ".git" || base == "node_modules" || base == "DerivedData" || base == ".build" || base == "Pods" {
+			switch base {
+			case ".git", "node_modules", "DerivedData", ".build", "Pods", ".Trash", "Caches", "__pycache__", ".venv", "venv":
 				return filepath.SkipDir
+			case "Library":
+				if skipLibrary {
+					return filepath.SkipDir
+				}
 			}
 		}
 		visited++

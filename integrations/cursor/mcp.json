@@ -2,7 +2,10 @@
   "mcpServers": {
     "tokgrep": {
       "command": "tokgrep",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env": {
+        "TOKGREP_MCP_MAX_BUDGET": "4000"
+      }
     }
   }
 }

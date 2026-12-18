@@ -183,4 +183,40 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 	if tSlice := runWithHome(tmp, "slice", "-p", "~/sub", "deep/nested.go:1-2"); !strings.Contains(tSlice, "DeepHit") {
 		t.Fatalf("slice -p ~/sub failed:\n%s", tSlice)
 	}
+
+	// v1.5.1 CLI muscle-memory: -m <N> / -m<N> / --max-count, clustered -rnC2 / -nA2, and actionable fail-closed hints
+	_ = os.WriteFile(filepath.Join(tmp, "many.txt"), []byte("alpha 1\nalpha 2\nalpha 3\nalpha 4\n"), 0644)
+	if m1 := runCLI("-m", "1", "alpha", filepath.Join(tmp, "many.txt")); !strings.Contains(m1, "+3 more in file") {
+		t.Fatalf("expected -m 1 to cap micro-sized file to 1 hit, got:\n%s", m1)
+	}
+	if m1c := runCLI("-m1", "alpha", filepath.Join(tmp, "many.txt")); !strings.Contains(m1c, "+3 more in file") {
+		t.Fatalf("expected -m1 to cap micro-sized file to 1 hit, got:\n%s", m1c)
+	}
+	if mc := runCLI("--max-count", "2", "alpha", filepath.Join(tmp, "many.txt")); !strings.Contains(mc, "+2 more in file") {
+		t.Fatalf("expected --max-count 2 to cap to 2 hits, got:\n%s", mc)
+	}
+	if ctxOut := runCLI("-rnC1", "alpha 2", filepath.Join(tmp, "many.txt")); !strings.Contains(ctxOut, "alpha 1") || !strings.Contains(ctxOut, "alpha 3") {
+		t.Fatalf("expected -rnC1 to include before/after context, got:\n%s", ctxOut)
+	}
+	if aftOut := runCLI("-nA2", "alpha 1", filepath.Join(tmp, "many.txt")); !strings.Contains(aftOut, "alpha 3") || strings.Contains(aftOut, "alpha 4") {
+		t.Fatalf("expected -nA2 to include 2 lines after match, got:\n%s", aftOut)
+	}
+	failHints := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-m", "0", "ServeStdio", repoRoot}, "positive integer"},
+		{[]string{"--mode", "30", "ServeStdio", repoRoot}, "invalid --mode"},
+		{[]string{"-b", "pat1|pat2", repoRoot}, "-q"},
+		{[]string{"-d", "2", "ServeStdio", repoRoot}, "--depth"},
+		{[]string{"outline", tmp}, "tokgrep map"},
+	}
+	for _, tc := range failHints {
+		c := exec.Command(bin, tc.args...)
+		c.Env = append(c.Environ(), "TOKGREP_NO_TELEMETRY=1")
+		o, err := c.CombinedOutput()
+		if err == nil || !strings.Contains(string(o), tc.want) {
+			t.Fatalf("expected fail-closed %q for %v, got err=%v out=%q", tc.want, tc.args, err, string(o))
+		}
+	}
 }

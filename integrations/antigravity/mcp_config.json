@@ -3,6 +3,9 @@
     "tokgrep": {
       "command": "tokgrep",
       "args": ["mcp"],
+      "env": {
+        "TOKGREP_MCP_MAX_BUDGET": "4000"
+      },
       "disabled": false
     }
   }

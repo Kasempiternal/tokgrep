@@ -1,3 +1,6 @@
 [mcp_servers.tokgrep]
 command = "tokgrep"
 args = ["mcp"]
+
+[mcp_servers.tokgrep.env]
+TOKGREP_MCP_MAX_BUDGET = "4000"
