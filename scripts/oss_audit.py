@@ -17,7 +17,7 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("API secret key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}\b|\bAIza[0-9A-Za-z_-]{30,}\b")),
 ]
 
-LOCAL_PATH_RE = re.compile(r"(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+)")
+LOCAL_PATH_RE = re.compile(r"(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[A-Za-z0-9._-]+)")
 WORK_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@(?!(?:hotmail\.com|users\.noreply\.github\.com|example\.com)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 # Opaque SHA-256 digests of private company/project tokens that must never appear in public files
@@ -55,7 +55,7 @@ def audit_repo(root: str = REPO_ROOT) -> list[str]:
                     findings.append(f"{rel}: matched {label}")
 
             if LOCAL_PATH_RE.search(text):
-                findings.append(f"{rel}: hardcoded local /Users/ or /home/ path")
+                findings.append(f"{rel}: hardcoded local user path")
 
             for em in WORK_EMAIL_RE.findall(text):
                 findings.append(f"{rel}: unexpected non-public email domain ({em})")
