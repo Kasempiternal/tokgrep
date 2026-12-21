@@ -9,14 +9,14 @@ import json
 import re
 import sys
 
-REMOTE_OR_SKIP = re.compile(r"\b(?:ssh|tsh|kubectl|docker|podman|sky|tokgrep|agrep)\b")
+REMOTE_OR_SKIP = re.compile(r"\b(?:ssh|tsh|kubectl|docker|podman|sky|colab|gcloud|tokgrep|agrep)\b")
 STANDALONE_GREP = re.compile(
-    r"(?:^|&&|\|\||;|\$\()\s*(?:sudo\s+)?(?:git\s+grep|rg\b|(?:egrep|fgrep|grep)\b)"
+    r"(?:^|&&|\|\||;|\$\(|\n)\s*(?:sudo\s+)?(?:git\s+grep|rg\b|(?:egrep|fgrep|grep)\b|(?i:Select-String|findstr)\b)"
 )
 CONTEXT_FLAGS = re.compile(r"(?:^|\s)-(?:[a-zA-Z]*[CAB]\s*\d+|-(?:context|before-context|after-context)\b)")
 PIPE_TRUNC = re.compile(r"\|\s*(?:head|tail|wc|sort|sed|awk)\b")
 BROAD_FIND = re.compile(
-    r"(?:^|&&|\|\||;|\$\()\s*(?:sudo\s+)?find\s+(?:\.|\"\.|'\.|/|[A-Za-z0-9_./~-]+)(?![^\n]*-(?:delete|exec|execdir|ok|okdir)\b)"
+    r"(?:^|&&|\|\||;|\$\(|\n)\s*(?:sudo\s+)?(?:find\s+(?:\.|\"\.|'\.|/|[A-Za-z0-9_./~-]+)(?![^\n]*-(?:delete|exec|execdir|ok|okdir)\b)|(?i:(?:Get-ChildItem|gci)\b[^\n;&|]*\s-(?:Recurse|r)\b))"
 )
 MULTI_SED = re.compile(r"\bsed\s+-n\b")
 

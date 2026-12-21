@@ -68,7 +68,7 @@ tokgrep mcp                                 # Stdio JSON-RPC MCP server
 tokgrep stats                               # Cumulative token savings telemetry
 ```
 
-Supports standard `grep` and `rg` muscle-memory flags (`-rn`, `-E`, `-w`, `-i`, `-F`, `-v`, `-l`, `-c`, `-t py`, `-e pat`, `-p <path>`, `-m <N>` / `--max-count <N>`, `-C 3`, `-A 5`, `-B 2`, clustered `-rnC3`/`-nA5`/`-m5`, `--depth N`, `--max-lines N`, `--files-only`, `--no-ignore`, `--hidden`, `--include`, `--exclude-dir`), explicit `search`/`batch` subcommands, and streaming FIFOs / process substitutions.
+Supports standard `grep` and `rg` muscle-memory flags (`-rn`, `-E`, `-w`, `-i`, `-F`, `-v`, `-l`, `-c`, `-t py`, `-tpy`, `-e pat`, `-p <path>`, `-m <N>` / `--max-count <N>`, `-C 3`, `-A 5`, `-B 2`, clustered `-rnC3`/`-nA5`/`-m5`, `--depth N`, `--max-lines N`, `--files-only`, `--no-ignore`, `--hidden`, `--include`, `--exclude-dir`), explicit `search`/`batch` subcommands, positional wildcard path expansion on Windows PowerShell (`dir\*.py`), and streaming FIFOs / process substitutions.
 
 ---
 
@@ -102,9 +102,9 @@ Exposes 6 lean, strict schema-validated MCP tools (`~3.7 KB` total schema): `tok
 
 ## Architecture
 
-- **`internal/ignore`**: Fast walker skipping VCS, build artifacts, lockfiles, and cloud-storage mounts (`CloudStorage`, `Library`, `.Trash`, `node_modules`, `.build`, `DerivedData`) while guarding against accidental root `/` and bare `$HOME` traversal.
+- **`internal/ignore`**: Fast walker skipping VCS, build artifacts, lockfiles, game-engine/3D/MSVC caches (`DerivedDataCache`, `Intermediate`, `.udd`/`.uasset`/`.umap`/`.pdb`), and OS/cloud-storage noise (`CloudStorage`, `Library`, `AppData`, `OneDrive`, `.Trash`, `node_modules`, `.build`, `DerivedData`) while guarding against accidental filesystem root (`/`, `C:\`) and bare `$HOME` traversal.
 - **`internal/lang` & `internal/engine`**: Pure Go symbol/scope boundary extraction (`Go`, `Swift`, `TypeScript/JavaScript`, `Python`, `Rust`, `C/C++`, `Markdown`), definition-first salience scoring, POSIX BRE alternation normalization (`|`), and 5-stage automatic zero-hit recovery (`camelCase` ↔ `snake_case`, case-insensitive, filename match, token co-occurrence, and bounded edit-distance symbol suggestions).
-- **`internal/budget`**: Hard deterministic token-budget packer ensuring outputs never exceed agent truncation limits while collapsing small micro-queries (`<=8` hits, `<1KB`) into single-line output with `Lstart-Lend★` spans and zero banner overhead.
+- **`internal/budget`**: Hard deterministic token-budget packer (including single-file scope, compact+context, and slice line caps) ensuring outputs stay within requested budgets and agent truncation limits while collapsing small micro-queries (`<=8` hits, `<1KB`) into single-line output with `Lstart-Lend★` spans and zero banner overhead.
 - **`internal/mcp`**: Zero-fork stdio JSON-RPC server rejecting malformed/unknown arguments fail-closed.
 - **`internal/macos`**: Native `mdfind` Spotlight queries on macOS with bounded cross-platform filesystem fallback when `--in <dir>` is passed on Linux, Windows, or Spotlight-excluded paths.
 

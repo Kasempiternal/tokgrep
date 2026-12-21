@@ -502,6 +502,12 @@ func TestMultiPathSkipsMissingAndCapsMaxMatches(t *testing.T) {
 	if _, err := engine.Search(engine.Options{Patterns: []string{"x"}, Paths: []string{missing}}); err == nil {
 		t.Fatal("expected error when zero supplied paths exist")
 	}
+	if err := engine.ValidateWalkRoots([]string{"/"}, false); err == nil {
+		t.Fatal("expected ValidateWalkRoots to reject filesystem root")
+	}
+	if gRes, gErr := engine.Search(engine.Options{Patterns: []string{"RefreshSession"}, Paths: []string{filepath.Join(dir, "src", "*.go")}}); gErr != nil || gRes.FilesMatched != 1 {
+		t.Fatalf("expected wildcard path glob expansion to match auth.go, got err=%v matched=%d", gErr, func() int { if gRes == nil { return 0 }; return gRes.FilesMatched }())
+	}
 }
 
 func TestMaxDepthAndGroupedMicroCompactFormatting(t *testing.T) {

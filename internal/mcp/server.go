@@ -101,7 +101,7 @@ func handle(req rpcRequest) *rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    binPrefix(),
-					"version": "1.5.1",
+					"version": "1.5.2",
 				},
 			},
 		}
@@ -151,7 +151,7 @@ func strArg(m map[string]any, keys ...string) string {
 
 func expandUserPath(raw string) string {
 	p := strings.TrimSpace(raw)
-	if strings.HasPrefix(p, "~/") || p == "~" {
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) || p == "~" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			if p == "~" {
 				return home
@@ -238,6 +238,35 @@ func strSliceArg(m map[string]any, keys ...string) []string {
 		}
 	}
 	return out
+}
+
+func strOrSliceArg(m map[string]any, keys ...string) ([]string, error) {
+	var out []string
+	for _, k := range keys {
+		raw, exists := m[k]
+		if !exists || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				out = append(out, s)
+			}
+		case []any:
+			for _, x := range v {
+				s, ok := x.(string)
+				if !ok {
+					return nil, fmt.Errorf("%s elements must be strings, got %T", k, x)
+				}
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		default:
+			return nil, fmt.Errorf("%s must be a string or string array, got %T", k, raw)
+		}
+	}
+	return out, nil
 }
 
 func binPrefix() string {
@@ -366,11 +395,11 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			"pattern", "pat", "q", "query", "regex",
 			"patterns", "queries",
 			"slices", "ranges",
-			"path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace", "file",
-			"mode", "budget_tokens", "budget", "max_tokens", "max_line_len", "max_scope_lines",
+			"path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace", "file", "file_path",
+			"mode", "budget_tokens", "budget", "max_tokens", "max_line_len", "max_line_chars", "max_scope_lines",
 			"max_matches", "limit", "max_results", "max_per_file", "max_count",
 			"depth", "max_depth",
-			"globs", "exts", "symbols_only", "word_regexp",
+			"globs", "glob", "exts", "ext", "symbols_only", "word_regexp",
 			"context_lines", "context", "before_lines", "before", "after_lines", "after",
 			"fixed", "ignore_case", "case_sensitive", "invert", "invert_match",
 			"hidden", "include_hidden", "include_tests", "include_noise", "no_ignore", "allow_root",
@@ -379,13 +408,17 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			allowed = append(allowed, "scope")
 		}
 		if op == "scope" {
-			allowed = append(allowed, "line")
+			allowed = append(allowed, "line", "symbol")
 		}
 		if err := validateAllowedKeys(name, args, allowed...); err != nil {
 			return "error: " + err.Error(), true
 		}
 		var patterns []string
-		if p, perr := strArgUnique(args, "pattern", "pat", "q", "query", "regex"); perr != nil {
+		patKeys := []string{"pattern", "pat", "q", "query", "regex"}
+		if op == "scope" {
+			patKeys = append(patKeys, "symbol")
+		}
+		if p, perr := strArgUnique(args, patKeys...); perr != nil {
 			return "error: " + perr.Error(), true
 		} else if p != "" {
 			patterns = append(patterns, p)
@@ -403,7 +436,10 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 				if len(patterns) > 0 || len(slices) > 0 {
 					return "error: pass either line+file, slices, or pattern/patterns to tokgrep_scope", true
 				}
-				targetFile := strArg(args, "file")
+				targetFile, tferr := strArgUnique(args, "file", "file_path")
+				if tferr != nil {
+					return "error: " + tferr.Error(), true
+				}
 				if targetFile == "" {
 					targetFile = strArg(args, "path")
 					usedPathAsLineTarget = targetFile != ""
@@ -422,7 +458,7 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			if len(patterns) > 0 {
 				return "error: pass either slices or pattern/patterns to tokgrep_scope, not both", true
 			}
-			if !usedLine && strArg(args, "file") != "" {
+			if !usedLine && (strArg(args, "file") != "" || strArg(args, "file_path") != "") {
 				return "error: pass base directory via path/dir/cwd, not file, when using slices", true
 			}
 			allowRoot := boolArg(args, "allow_root")
@@ -450,7 +486,7 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			if err != nil {
 				return "error: " + err.Error(), true
 			}
-			maxLineLen, err := positiveIntArg(args, "max_line_len", 180)
+			maxLineLen, err := positiveIntArgAny(args, 180, "max_line_len", "max_line_chars")
 			if err != nil {
 				return "error: " + err.Error(), true
 			}
@@ -503,7 +539,7 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			}
 		}
 		allowRoot := boolArg(args, "allow_root")
-		rawPath, perr := strArgUnique(args, "path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace", "file")
+		rawPath, perr := strArgUnique(args, "path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace", "file", "file_path")
 		if perr != nil {
 			return "error: " + perr.Error(), true
 		}
@@ -545,7 +581,7 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		maxLineLen, err := positiveIntArg(args, "max_line_len", 180)
+		maxLineLen, err := positiveIntArgAny(args, 180, "max_line_len", "max_line_chars")
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
@@ -577,6 +613,14 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
+		globs, gerr := strOrSliceArg(args, "globs", "glob")
+		if gerr != nil {
+			return "error: " + gerr.Error(), true
+		}
+		exts, eerr := strOrSliceArg(args, "exts", "ext")
+		if eerr != nil {
+			return "error: " + eerr.Error(), true
+		}
 		opts := engine.Options{
 			Patterns:      patterns,
 			Paths:         []string{path},
@@ -591,8 +635,8 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 			IncludeNoise:  boolArg(args, "include_noise") || boolArg(args, "no_ignore"),
 			IncludeTests:  boolArg(args, "include_tests"),
 			AllowRoot:     allowRoot,
-			Globs:         strSliceArg(args, "globs"),
-			ExtFilter:     strSliceArg(args, "exts"),
+			Globs:         globs,
+			ExtFilter:     exts,
 			BudgetTokens:  budgetTok,
 			MaxLineLen:    maxLineLen,
 			MaxPerFile:    maxPerFile,
@@ -630,10 +674,10 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		return out, false
 
 	case "outline":
-		if err := validateAllowedKeys(name, args, "path", "file", "budget_tokens", "budget", "max_tokens"); err != nil {
+		if err := validateAllowedKeys(name, args, "path", "file", "file_path", "budget_tokens", "budget", "max_tokens"); err != nil {
 			return "error: " + err.Error(), true
 		}
-		rawPath, perr := strArgUnique(args, "path", "file")
+		rawPath, perr := strArgUnique(args, "path", "file", "file_path")
 		if perr != nil {
 			return "error: " + perr.Error(), true
 		}
@@ -681,7 +725,7 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 				return fmt.Sprintf("error: unknown argument %q for %s (tokgrep_map lists files/symbols and does not filter by pattern; use tokgrep_search or tokgrep_batch)", k, name), true
 			}
 		}
-		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace", "budget_tokens", "budget", "max_tokens", "depth", "max_depth", "exts", "globs", "hidden", "include_hidden", "include_noise", "no_ignore", "allow_root"); err != nil {
+		if err := validateAllowedKeys(name, args, "path", "dir", "directory", "root", "cwd", "repo", "repo_root", "workdir", "workspace", "budget_tokens", "budget", "max_tokens", "depth", "max_depth", "exts", "ext", "globs", "glob", "hidden", "include_hidden", "include_noise", "no_ignore", "allow_root"); err != nil {
 			return "error: " + err.Error(), true
 		}
 		allowRoot := boolArg(args, "allow_root")
@@ -705,10 +749,18 @@ func callTool(name string, rawArgs map[string]any) (string, bool) {
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
+		mapGlobs, mgerr := strOrSliceArg(args, "globs", "glob")
+		if mgerr != nil {
+			return "error: " + mgerr.Error(), true
+		}
+		mapExts, meerr := strOrSliceArg(args, "exts", "ext")
+		if meerr != nil {
+			return "error: " + meerr.Error(), true
+		}
 		abs, _ := filepath.Abs(path)
 		entries, ms, err := engine.BuildRepoMap(path, engine.Options{
-			Globs:         strSliceArg(args, "globs"),
-			ExtFilter:     strSliceArg(args, "exts"),
+			Globs:         mapGlobs,
+			ExtFilter:     mapExts,
 			IncludeHidden: boolArg(args, "hidden") || boolArg(args, "include_hidden"),
 			IncludeNoise:  boolArg(args, "include_noise") || boolArg(args, "no_ignore"),
 			AllowRoot:     allowRoot,

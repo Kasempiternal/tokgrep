@@ -1022,8 +1022,8 @@ func ValidateWalkRoots(roots []string, allowRoot bool) error {
 		if fi, serr := os.Stat(clean); serr == nil && !fi.IsDir() {
 			continue
 		}
-		if clean == "/" {
-			return fmt.Errorf("refusing to walk filesystem root \"/\" (pass an explicit project directory in \"path\", or use tokgrep_mac for whole-disk Spotlight search)")
+		if target == "/" || clean == "/" || filepath.Dir(clean) == clean {
+			return fmt.Errorf("refusing to walk filesystem root %q (pass an explicit project directory in \"path\", or use tokgrep_mac for whole-disk Spotlight search)", clean)
 		}
 		if cleanHome != "" && clean == cleanHome {
 			return fmt.Errorf("refusing to walk bare home directory %q (pass a project subdirectory, set allow_root/--allow-root, or use tokgrep_mac)", clean)
@@ -1054,6 +1054,21 @@ func walkParallel(roots []string, opts Options, out chan<- []fileCandidate, scan
 	var dirStack []dirTask
 	activeWorkers := 0
 
+	expandedRoots := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if strings.ContainsAny(r, "*?[") {
+			if _, serr := os.Stat(r); serr != nil {
+				if matches, gerr := filepath.Glob(r); gerr == nil && len(matches) > 0 {
+					sort.Strings(matches)
+					expandedRoots = append(expandedRoots, matches...)
+					continue
+				}
+			}
+		}
+		expandedRoots = append(expandedRoots, r)
+	}
+	roots = expandedRoots
+
 	cwd, _ := os.Getwd()
 	multiRoot := len(roots) > 1
 	var warnings []string
@@ -1072,6 +1087,9 @@ func walkParallel(roots []string, opts Options, out chan<- []fileCandidate, scan
 		}
 		info, err := os.Stat(absRoot)
 		if err != nil {
+			if strings.ContainsAny(r, "*?[") {
+				err = fmt.Errorf("glob pattern %q matched no files", r)
+			}
 			if firstErr == nil {
 				firstErr = err
 			}

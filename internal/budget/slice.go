@@ -78,7 +78,7 @@ func ParseSliceSpec(raw string) (SliceSpec, error) {
 }
 
 func expandHomePrefix(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
 			if p == "~" {
 				return home
@@ -276,14 +276,23 @@ func FormatSlices(rawSpecs []string, opts SliceOptions) (string, SliceStats, err
 	if softLimit < 240 {
 		softLimit = budgetTok
 	}
+	hardTok := budgetTok - 40
+	if hardTok < 180 {
+		hardTok = budgetTok
+	}
 
 	var body strings.Builder
 	emitted := 0
+	truncatedInFirst := false
 	var overflow []string
 
 	for _, lf := range fileOrder {
 		fileHeaderWritten := false
 		for _, r := range lf.ranges {
+			if truncatedInFirst {
+				overflow = append(overflow, fmt.Sprintf("%s:L%d-L%d", lf.displayPath, r.startLine, r.endLine))
+				continue
+			}
 			var chunk strings.Builder
 			if !fileHeaderWritten {
 				fmt.Fprintf(&chunk, "\n=== %s (%dL) ===\n", lf.displayPath, len(lf.lines))
@@ -295,6 +304,8 @@ func FormatSlices(rawSpecs []string, opts SliceOptions) (string, SliceStats, err
 			}
 
 			span := r.endLine - r.startLine + 1
+			linesEmitted := 0
+			hitBudget := false
 			if r.anchorLine > 0 && span > maxScopeLines {
 				printed := make(map[int]bool)
 				addRange := func(a, c int) {
@@ -311,7 +322,12 @@ func FormatSlices(rawSpecs []string, opts SliceOptions) (string, SliceStats, err
 				}
 				sort.Ints(sorted)
 				prev := 0
-				for _, ln := range sorted {
+				for si, ln := range sorted {
+					if linesEmitted > 0 && EstimateTokens(body.String())+EstimateTokens(chunk.String()) >= hardTok {
+						fmt.Fprintf(&chunk, "     | ... (+%d more lines truncated [budget=%dtok]) ...\n", len(sorted)-si, budgetTok)
+						hitBudget = true
+						break
+					}
 					if prev > 0 && ln > prev+1 {
 						fmt.Fprintf(&chunk, "     | ... (%d lines elided) ...\n", ln-prev-1)
 					}
@@ -321,14 +337,22 @@ func FormatSlices(rawSpecs []string, opts SliceOptions) (string, SliceStats, err
 					}
 					fmt.Fprintf(&chunk, "%s%4d | %s\n", mark, ln, SnippetWindow(lf.lines[ln-1], 0, 0, maxLine))
 					prev = ln
+					linesEmitted++
 				}
 			} else {
-				for ln := r.startLine; ln <= r.endLine && ln <= len(lf.lines); ln++ {
+				endLn := min(r.endLine, len(lf.lines))
+				for ln := r.startLine; ln <= endLn; ln++ {
+					if linesEmitted > 0 && EstimateTokens(body.String())+EstimateTokens(chunk.String()) >= hardTok {
+						fmt.Fprintf(&chunk, "     | ... (+%d more lines truncated [budget=%dtok]) ...\n", endLn-ln+1, budgetTok)
+						hitBudget = true
+						break
+					}
 					mark := " "
 					if ln == r.anchorLine {
 						mark = ">"
 					}
 					fmt.Fprintf(&chunk, "%s%4d | %s\n", mark, ln, SnippetWindow(lf.lines[ln-1], 0, 0, maxLine))
+					linesEmitted++
 				}
 			}
 
@@ -339,6 +363,9 @@ func FormatSlices(rawSpecs []string, opts SliceOptions) (string, SliceStats, err
 			body.WriteString(chunk.String())
 			fileHeaderWritten = true
 			emitted++
+			if hitBudget && emitted == 1 {
+				truncatedInFirst = true
+			}
 		}
 	}
 

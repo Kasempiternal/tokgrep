@@ -17,7 +17,7 @@ import (
 	"github.com/kasempiternal/tokgrep/internal/telemetry"
 )
 
-const version = "1.5.1"
+const version = "1.5.2"
 
 func usage() {
 	fmt.Print(`tokgrep ` + version + ` - Token-mindful, scope-aware agent search engine
@@ -107,7 +107,7 @@ func splitInlineFlag(arg string) (flagName, val string, hasVal bool) {
 }
 
 func expandUserPath(raw string) string {
-	if raw == "~" || strings.HasPrefix(raw, "~/") {
+	if raw == "~" || strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			if raw == "~" {
 				return home
@@ -150,6 +150,15 @@ var typeExtensions = map[string][]string{
 	"css":        {"css", "scss", "less"},
 	"sql":        {"sql"},
 	"dart":       {"dart"},
+	"cs":         {"cs"},
+	"csharp":     {"cs"},
+	"ps1":        {"ps1", "psm1", "psd1"},
+	"powershell": {"ps1", "psm1", "psd1"},
+	"hlsl":       {"hlsl", "hlsli", "ush", "usf"},
+	"glsl":       {"glsl", "vert", "frag", "comp"},
+	"lua":        {"lua"},
+	"xml":        {"xml"},
+	"ini":        {"ini", "cfg"},
 }
 
 func expandTypeExts(spec string) []string {
@@ -205,6 +214,21 @@ func expandShortCluster(args []string) []string {
 		if !strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, "--") || len(raw) <= 2 {
 			out = append(out, raw)
 			continue
+		}
+		// Expand attached -t<lang> (e.g. -tpy, -tcpp, -tts,js) matching rg muscle memory
+		if raw[1] == 't' {
+			okType := true
+			for j := 2; j < len(raw); j++ {
+				c := raw[j]
+				if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ',' || c == '_') {
+					okType = false
+					break
+				}
+			}
+			if okType {
+				out = append(out, "-t", raw[2:])
+				continue
+			}
 		}
 		// Expand short-bool prefixes optionally ending in attached numeric flag (-C3, -A10, -B2, -m30, -rnC3)
 		expanded := false
@@ -457,6 +481,8 @@ func runSearch(rawArgs []string) {
 			opts.NoFallback = parseBoolFlag(a, inlineVal, hasInline)
 		case "-d":
 			fail(`unknown flag "-d" in search (use -p/--path <dir> for target directory or --depth <n> for traversal depth)`)
+		case "--map":
+			fail(`unknown flag "--map" in search (hint: map is a subcommand — use 'tokgrep map [path]')`)
 		default:
 			if strings.HasPrefix(raw, "-") && len(raw) > 1 {
 				fail(fmt.Sprintf("unknown flag %q (run 'tokgrep --help' for valid flags)", raw))

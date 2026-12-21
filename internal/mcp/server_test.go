@@ -247,6 +247,9 @@ func TestMCPRuntimeAliasesAndFailClosedConflicts(t *testing.T) {
 		{"tokgrep_scope", map[string]any{"file": "server.go", "line": float64(43)}, "func ServeStdio"},
 		{"tokgrep_scope", map[string]any{"path": ".", "file": "server.go", "line": float64(43)}, "func ServeStdio"},
 		{"tokgrep_scope", map[string]any{"file": "server.go", "pattern": "ServeStdio"}, "func ServeStdio"},
+		{"tokgrep_scope", map[string]any{"file_path": "server.go", "symbol": "ServeStdio", "max_line_chars": float64(160)}, "func ServeStdio"},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "glob": "*.go", "ext": "go"}, "ServeStdio"},
+		{"tokgrep_outline", map[string]any{"file_path": "server.go"}, "ServeStdio"},
 		{"tokgrep_map", map[string]any{"cwd": ".", "depth": float64(1), "budget": float64(1000)}, "server.go"},
 		{"tokgrep_mac", map[string]any{"in_dir": ".", "name": "server", "max_results": float64(5), "budget": float64(800)}, "server.go"},
 		{"tokgrep_mac", map[string]any{"in_dir": ".", "query": "server", "name": true}, "server.go"},
@@ -278,6 +281,7 @@ func TestMCPRuntimeAliasesAndFailClosedConflicts(t *testing.T) {
 		{"tokgrep_batch", map[string]any{"patterns": []any{"ServeStdio"}, "path": ".", "scope": true, "mode": "compact"}},
 		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "before_lines": float64(-1)}},
 		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "context": float64(1), "context_lines": float64(2)}},
+		{"tokgrep_search", map[string]any{"pattern": "ServeStdio", "path": ".", "glob": float64(123)}},
 		{"tokgrep_outline", map[string]any{"path": "."}},
 		{"tokgrep_map", map[string]any{"path": ".", "pattern": "ServeStdio"}},
 	}

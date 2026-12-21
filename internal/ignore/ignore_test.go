@@ -74,12 +74,12 @@ func TestAncestorGitignoreAndBundleSuffixes(t *testing.T) {
 	if !m.ShouldSkipFileName("a/generated/foo.swift", "foo.swift") {
 		t.Fatal("expected **/generated/** glob to skip nested generated file")
 	}
-	for _, bundle := range []string{"App.xcarchive", "Test-1.xcresult", "Kit.xcframework", "App.app.dSYM"} {
+	for _, bundle := range []string{"App.xcarchive", "Test-1.xcresult", "Kit.xcframework", "App.app.dSYM", "DerivedDataCache", "Intermediate"} {
 		if !m.ShouldSkipDir(bundle, bundle) {
-			t.Fatalf("expected Apple bundle dir %s to be skipped", bundle)
+			t.Fatalf("expected build/cache/bundle dir %s to be skipped", bundle)
 		}
 	}
-	for _, extFile := range []string{"voice.m4a", "icon.heic", "release.ipa", "scene.usdz", "model.blend", "weights.sha256", "sum.md5"} {
+	for _, extFile := range []string{"voice.m4a", "icon.heic", "release.ipa", "scene.usdz", "model.blend", "cache.udd", "mesh.uasset", "level.umap", "tex.dds", "arr.npy", "sym.pdb", "weights.sha256", "sum.md5"} {
 		if !m.ShouldSkipFileName(extFile, extFile) {
 			t.Fatalf("expected media/binary/checksum asset %s to be skipped", extFile)
 		}

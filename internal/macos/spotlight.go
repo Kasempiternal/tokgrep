@@ -91,7 +91,7 @@ func expandExistingDir(dir string) (string, error) {
 			return "", err
 		}
 		dir = home
-	} else if strings.HasPrefix(dir, "~/") {
+	} else if strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
@@ -316,7 +316,7 @@ func walkScopedFilesystem(absInDir string, opts SpotlightOptions) []SpotlightHit
 		isDir := d.IsDir()
 		if isDir {
 			switch base {
-			case ".git", "node_modules", "DerivedData", ".build", "Pods", ".Trash", "Caches", "__pycache__", ".venv", "venv":
+			case ".git", "node_modules", "DerivedData", "DerivedDataCache", "Intermediate", ".build", "Pods", ".Trash", "Caches", "__pycache__", ".venv", "venv":
 				return filepath.SkipDir
 			case "Library":
 				if skipLibrary {

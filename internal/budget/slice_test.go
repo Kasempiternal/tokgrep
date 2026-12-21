@@ -87,4 +87,35 @@ func TestSliceParsingRangesAnchorsMergingAndFailClosed(t *testing.T) {
 	if !strings.Contains(compact, "L4-6★:") {
 		t.Fatalf("expected L4-6★ definition span in compact output, got:\n%s", compact)
 	}
+
+	// Single huge file with many hits must honor BudgetTokens in scope, compact+context, and slice modes (no >46KB overflow)
+	var big strings.Builder
+	big.WriteString("def giant_handler(x):\n")
+	for i := 1; i <= 400; i++ {
+		big.WriteString("    val = NEEDLE_TOKEN + \"_" + strings.Repeat("abcdefghij", 8) + "\"\n")
+	}
+	bigPath := filepath.Join(tmp, "giant.py")
+	if err := os.WriteFile(bigPath, []byte(big.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+	scopeRes, err := engine.Search(engine.Options{Patterns: []string{"NEEDLE_TOKEN"}, Paths: []string{bigPath}, Mode: engine.ModeScope, BudgetTokens: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopeOut := budget.FormatResult(scopeRes, engine.Options{Mode: engine.ModeScope, BudgetTokens: 600})
+	if len(scopeOut) > 3200 || !strings.Contains(scopeOut, "more lines truncated [budget=600tok]") {
+		t.Fatalf("expected scope output capped near 600tok (~2400B), got %dB:\n%s", len(scopeOut), scopeOut[:min(len(scopeOut), 400)])
+	}
+	ctxRes, err := engine.Search(engine.Options{Patterns: []string{"NEEDLE_TOKEN"}, Paths: []string{bigPath}, Mode: engine.ModeCompact, ContextLines: 4, MaxPerFile: 200, BudgetTokens: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctxOut := budget.FormatResult(ctxRes, engine.Options{Mode: engine.ModeCompact, ContextLines: 4, MaxPerFile: 200, BudgetTokens: 600})
+	if len(ctxOut) > 3200 || !strings.Contains(ctxOut, "more lines truncated [budget=600tok]") {
+		t.Fatalf("expected compact+context output capped near 600tok, got %dB", len(ctxOut))
+	}
+	sliceOut, _, err := budget.FormatSlices([]string{"giant.py:1-400"}, budget.SliceOptions{BaseDir: tmp, BudgetTokens: 600})
+	if err != nil || len(sliceOut) > 3200 || !strings.Contains(sliceOut, "more lines truncated [budget=600tok]") {
+		t.Fatalf("expected huge single slice capped near 600tok, got err=%v len=%dB", err, len(sliceOut))
+	}
 }

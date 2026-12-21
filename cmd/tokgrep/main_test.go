@@ -4,12 +4,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestCLIMuscleMemoryFlags(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "tokgrep")
+	exeExt := ""
+	if runtime.GOOS == "windows" {
+		exeExt = ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), "tokgrep"+exeExt)
 	build := exec.Command("go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build failed: %v\n%s", err, string(out))
@@ -98,16 +103,25 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 	}
 
 	// Symlinked "*grep" binary name exposes matching MCP tool prefix while normalizing telemetry
-	aliasBin := filepath.Join(t.TempDir(), "altgrep")
+	aliasBin := filepath.Join(t.TempDir(), "altgrep"+exeExt)
 	if err := os.Symlink(bin, aliasBin); err != nil {
-		t.Fatalf("symlink failed: %v", err)
+		if runtime.GOOS != "windows" {
+			t.Fatalf("symlink failed: %v", err)
+		}
+		rawBin, rerr := os.ReadFile(bin)
+		if rerr != nil {
+			t.Fatalf("read bin for windows alias copy failed: %v", rerr)
+		}
+		if werr := os.WriteFile(aliasBin, rawBin, 0755); werr != nil {
+			t.Fatalf("write windows alias bin failed: %v", werr)
+		}
 	}
 	telPath := filepath.Join(t.TempDir(), "telemetry.jsonl")
 	mcpCmd := exec.Command(aliasBin, "mcp")
 	mcpCmd.Env = append(mcpCmd.Environ(), "TOKGREP_TELEMETRY_PATH="+telPath, "TOKGREP_NO_TELEMETRY=0")
 	mcpCmd.Stdin = strings.NewReader(
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" +
-			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"altgrep_search","arguments":{"pattern":"ServeStdio","path":"` + repoRoot + `"}}}` + "\n",
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"altgrep_search","arguments":{"pattern":"ServeStdio","path":"` + filepath.ToSlash(repoRoot) + `"}}}` + "\n",
 	)
 	mcpOut, err := mcpCmd.CombinedOutput()
 	if err != nil {
@@ -167,7 +181,7 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 	// CLI tilde expansion on --path=~/... across search, map, and slice (using isolated HOME)
 	runWithHome := func(home string, args ...string) string {
 		c := exec.Command(bin, args...)
-		c.Env = append(c.Environ(), "TOKGREP_NO_TELEMETRY=1", "HOME="+home)
+		c.Env = append(c.Environ(), "TOKGREP_NO_TELEMETRY=1", "HOME="+home, "USERPROFILE="+home)
 		o, err := c.CombinedOutput()
 		if err != nil {
 			t.Fatalf("tokgrep %v (HOME=%s) failed: %v\n%s", args, home, err, string(o))
@@ -201,6 +215,12 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 	if aftOut := runCLI("-nA2", "alpha 1", filepath.Join(tmp, "many.txt")); !strings.Contains(aftOut, "alpha 3") || strings.Contains(aftOut, "alpha 4") {
 		t.Fatalf("expected -nA2 to include 2 lines after match, got:\n%s", aftOut)
 	}
+	if tpyOut := runCLI("-tgo", "RootHit", tmp); !strings.Contains(tpyOut, "root.go") {
+		t.Fatalf("expected attached -tgo flag to work, got:\n%s", tpyOut)
+	}
+	if globOut := runCLI("RootHit", filepath.Join(tmp, "*.go")); !strings.Contains(globOut, "root.go") {
+		t.Fatalf("expected positional wildcard path expansion to work, got:\n%s", globOut)
+	}
 	failHints := []struct {
 		args []string
 		want string
@@ -209,6 +229,7 @@ func TestCLIMuscleMemoryFlags(t *testing.T) {
 		{[]string{"--mode", "30", "ServeStdio", repoRoot}, "invalid --mode"},
 		{[]string{"-b", "pat1|pat2", repoRoot}, "-q"},
 		{[]string{"-d", "2", "ServeStdio", repoRoot}, "--depth"},
+		{[]string{"--map", repoRoot}, "tokgrep map"},
 		{[]string{"outline", tmp}, "tokgrep map"},
 	}
 	for _, tc := range failHints {

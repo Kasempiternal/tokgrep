@@ -268,12 +268,22 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 	if softLimit < 200 {
 		softLimit = budgetTok
 	}
+	hardTok := budgetTok - 40
+	if hardTok < 160 {
+		hardTok = budgetTok
+	}
 
 	shownFiles := 0
+	truncatedInFirst := false
 	var overflow []engine.FileResult
 	overflowHits := 0
 
 	for _, f := range res.Files {
+		if truncatedInFirst {
+			overflow = append(overflow, f)
+			overflowHits += f.TotalHits
+			continue
+		}
 		var chunk strings.Builder
 		dirtyTag := ""
 		if f.Dirty {
@@ -307,6 +317,8 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 			fmt.Fprintf(&chunk, "\n%s (%d)%s\n", f.RelPath, f.TotalHits, dirtyTag)
 
 			limit := min(maxPerFile, len(ordered))
+			linesEmitted := 0
+			truncatedLines := 0
 			if (beforeCtx > 0 || afterCtx > 0) && len(f.Lines) > 0 {
 				hitMap := make(map[int]engine.Match, limit)
 				printed := make(map[int]bool)
@@ -326,7 +338,11 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 				sort.Ints(lns)
 				prev := 0
 				lastEnc := ""
-				for _, ln := range lns {
+				for li, ln := range lns {
+					if linesEmitted > 0 && EstimateTokens(b.String())+EstimateTokens(chunk.String()) >= hardTok {
+						truncatedLines = len(lns) - li
+						break
+					}
 					if prev > 0 && ln > prev+1 {
 						chunk.WriteString("  --\n")
 					}
@@ -339,19 +355,30 @@ func formatCompactMode(b *strings.Builder, res *engine.Result, budgetTok, maxLin
 						fmt.Fprintf(&chunk, "  L%d: %s\n", ln, SnippetWindow(f.Lines[ln-1], 0, 0, maxLine))
 					}
 					prev = ln
+					linesEmitted++
 				}
 			} else {
 				lastEnc := ""
 				for i := 0; i < limit; i++ {
+					if linesEmitted > 0 && EstimateTokens(b.String())+EstimateTokens(chunk.String()) >= hardTok {
+						truncatedLines = limit - i
+						break
+					}
 					m := ordered[i]
 					lead := leadingSpaces(m.Text)
 					snip := SnippetWindow(strings.TrimSpace(m.Text), max(0, m.Col-lead), max(0, m.MatchEnd-lead), maxLine)
 					var encTag string
 					encTag, lastEnc = compactEncTag(m, snip, lastEnc)
 					fmt.Fprintf(&chunk, "  %s%s: %s\n", formatHitLineTag(m), encTag, snip)
+					linesEmitted++
 				}
 			}
-			if len(ordered) > limit {
+			if truncatedLines > 0 {
+				fmt.Fprintf(&chunk, "  ... +%d more lines truncated [budget=%dtok]\n", truncatedLines, budgetTok)
+				if shownFiles == 0 {
+					truncatedInFirst = true
+				}
+			} else if len(ordered) > limit {
 				fmt.Fprintf(&chunk, "  ... +%d more in file\n", len(ordered)-limit)
 			}
 		}
@@ -397,13 +424,23 @@ func formatScopeMode(b *strings.Builder, res *engine.Result, budgetTok, maxLine,
 	if softLimit < 300 {
 		softLimit = budgetTok
 	}
+	hardTok := budgetTok - 40
+	if hardTok < 160 {
+		hardTok = budgetTok
+	}
 
 	shownBlocks := 0
+	truncatedInFirst := false
 	var overflow []engine.FileResult
 	overflowHits := 0
 
 	for _, f := range res.Files {
 		if len(f.Lines) == 0 {
+			continue
+		}
+		if truncatedInFirst {
+			overflow = append(overflow, f)
+			overflowHits += f.TotalHits
 			continue
 		}
 		// Deduplicate and merge matches falling into the same enclosing symbol/range
@@ -451,15 +488,28 @@ func formatScopeMode(b *strings.Builder, res *engine.Result, budgetTok, maxLine,
 		}
 		fmt.Fprintf(&chunk, "\n=== %s (%d hits)%s ===\n", f.RelPath, f.TotalHits, dirtyTag)
 
+		hitBudgetInFile := false
 		for bi, blk := range blocks {
 			if bi >= 3 {
 				fmt.Fprintf(&chunk, "  ... +%d more scope blocks in %s\n", len(blocks)-bi, f.RelPath)
 				break
 			}
+			if bi > 0 && EstimateTokens(b.String())+EstimateTokens(chunk.String()) >= softLimit {
+				fmt.Fprintf(&chunk, "  ... +%d more scope blocks in %s [budget=%dtok]\n", len(blocks)-bi, f.RelPath, budgetTok)
+				hitBudgetInFile = true
+				break
+			}
 			fmt.Fprintf(&chunk, "-- [%s] L%d-L%d --\n", blk.label, blk.startLine, blk.endLine)
 			span := blk.endLine - blk.startLine + 1
+			blockLines := 0
 			if span <= maxScopeLines {
-				for ln := blk.startLine; ln <= blk.endLine && ln <= len(f.Lines); ln++ {
+				endLn := min(blk.endLine, len(f.Lines))
+				for ln := blk.startLine; ln <= endLn; ln++ {
+					if blockLines > 0 && EstimateTokens(b.String())+EstimateTokens(chunk.String()) >= hardTok {
+						fmt.Fprintf(&chunk, "     | ... (+%d more lines truncated [budget=%dtok]) ...\n", endLn-ln+1, budgetTok)
+						hitBudgetInFile = true
+						break
+					}
 					mark := " "
 					col, end := 0, 0
 					if pos, ok := blk.hitLines[ln]; ok {
@@ -467,6 +517,7 @@ func formatScopeMode(b *strings.Builder, res *engine.Result, budgetTok, maxLine,
 						col, end = pos[0], pos[1]
 					}
 					fmt.Fprintf(&chunk, "%s%4d | %s\n", mark, ln, SnippetWindow(f.Lines[ln-1], col, end, maxLine))
+					blockLines++
 				}
 			} else {
 				// Large function (>maxScopeLines): print signature + window around each hit + closing line
@@ -478,8 +529,14 @@ func formatScopeMode(b *strings.Builder, res *engine.Result, budgetTok, maxLine,
 					}
 				}
 				addRange(blk.startLine, sigEnd)
+				winBefore, winAfter := 6, 8
+				if len(blk.hitLines) > 30 {
+					winBefore, winAfter = 1, 1
+				} else if len(blk.hitLines) > 12 {
+					winBefore, winAfter = 2, 3
+				}
 				for hln := range blk.hitLines {
-					addRange(hln-6, hln+8)
+					addRange(hln-winBefore, hln+winAfter)
 				}
 				addRange(blk.endLine-2, blk.endLine)
 
@@ -489,7 +546,12 @@ func formatScopeMode(b *strings.Builder, res *engine.Result, budgetTok, maxLine,
 				}
 				sort.Ints(sorted)
 				prev := 0
-				for _, ln := range sorted {
+				for si, ln := range sorted {
+					if blockLines > 0 && EstimateTokens(b.String())+EstimateTokens(chunk.String()) >= hardTok {
+						fmt.Fprintf(&chunk, "     | ... (+%d more lines truncated [budget=%dtok]) ...\n", len(sorted)-si, budgetTok)
+						hitBudgetInFile = true
+						break
+					}
 					if prev > 0 && ln > prev+1 {
 						fmt.Fprintf(&chunk, "     | ... (%d lines elided) ...\n", ln-prev-1)
 					}
@@ -501,7 +563,14 @@ func formatScopeMode(b *strings.Builder, res *engine.Result, budgetTok, maxLine,
 					}
 					fmt.Fprintf(&chunk, "%s%4d | %s\n", mark, ln, SnippetWindow(f.Lines[ln-1], col, end, maxLine))
 					prev = ln
+					blockLines++
 				}
+			}
+			if hitBudgetInFile {
+				if bi+1 < len(blocks) {
+					fmt.Fprintf(&chunk, "  ... +%d more scope blocks in %s [budget=%dtok]\n", len(blocks)-bi-1, f.RelPath, budgetTok)
+				}
+				break
 			}
 		}
 
@@ -512,6 +581,9 @@ func formatScopeMode(b *strings.Builder, res *engine.Result, budgetTok, maxLine,
 		}
 		b.WriteString(chunk.String())
 		shownBlocks++
+		if hitBudgetInFile && shownBlocks == 1 {
+			truncatedInFirst = true
+		}
 	}
 
 	if len(overflow) > 0 {

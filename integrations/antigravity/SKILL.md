@@ -21,7 +21,7 @@ Prefer `tokgrep` over standalone `grep`, `rg`, or `find` whenever inspecting loc
 | Recent local files (Spotlight + fs fallback) | `tokgrep mac "<query>" --in /abs/dir --recent 15m` | `tokgrep_mac({"query": "...", "in_dir": "/abs/dir", "recent": "15m"})` |
 
 ## Rules
-1. Always pass an explicit repository or subdirectory path (`Never walk / or bare ~`).
+1. Always pass an explicit repository or subdirectory path (`Never walk /, C:\, or bare ~`).
 2. Reach for `tokgrep -s` / `tokgrep_scope` when you need the body of a matched function, and use `tokgrep slice` / `tokgrep_scope(slices=['a.py:55-66', 'b.ts:120'])` to fetch multiple line-numbered ranges or enclosing-function anchors in 1 call instead of chaining `Read` or unnumbered `sed -n`.
 3. Batch related audit patterns with `tokgrep -q ...` / `tokgrep_batch` in one turn rather than emitting sequential single-pattern searches (`-b` is `--budget`, never batch).
-4. Never bypass to raw `rg`/`grep`/`find` for `-C`/`-A`/`-B` context lines, `| head` truncation, or `find -maxdepth`: `tokgrep` natively supports `-C`/`-A`/`-B` (and MCP `context_lines`/`before_lines`/`after_lines`), `-m <N>` / `--max-count <N>` / `--limit <N>`, `--hidden` (`.jsonl`/`.log` and dotdirs), `--no-ignore`, `-v` (`"invert": true`), and `tokgrep map --depth N -g '<glob>'` (`<=8` hits `<1KB` render in zero-banner micro format with `Lstart-Lend★` spans).
+4. Never bypass to raw `rg`/`grep`/`find` or Windows PowerShell `Select-String`/`Get-ChildItem -Recurse`/`findstr` for `-C`/`-A`/`-B` context lines, `| head` truncation, or `find -maxdepth`: `tokgrep` natively supports `-C`/`-A`/`-B` (and MCP `context_lines`/`before_lines`/`after_lines`), `-m <N>` / `--max-count <N>` / `--limit <N>`, `--hidden` (`.jsonl`/`.log` and dotdirs), `--no-ignore`, `-v` (`"invert": true`), `-t<lang>`, positional globs (`dir\*.py`), and `tokgrep map --depth N -g '<glob>'` (`<=8` hits `<1KB` render in zero-banner micro format with `Lstart-Lend★` spans).
